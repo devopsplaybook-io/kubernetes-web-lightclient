@@ -5,6 +5,18 @@ jest.mock("fs-extra", () => ({
   writeJson: jest.fn(async () => {}),
 }));
 
+const mockGaugeCallbacks = new Map<string, (result: any) => void>();
+
+const mockCreateObservableGauge = jest.fn(
+  (
+    name: string,
+    callback: (result: any) => void,
+    _options?: Record<string, unknown>,
+  ) => {
+    mockGaugeCallbacks.set(name, callback);
+  },
+);
+
 jest.mock("../OTelContext", () => {
   const logger = {
     info: jest.fn(),
@@ -18,6 +30,13 @@ jest.mock("../OTelContext", () => {
     }),
     OTelTracer: () => ({
       startSpan: () => ({ end: jest.fn(), setAttribute: jest.fn() }),
+    }),
+    OTelMeter: () => ({
+      createObservableGauge: (
+        name: string,
+        callback: (result: any) => void,
+        options?: Record<string, unknown>,
+      ) => mockCreateObservableGauge(name, callback, options),
     }),
   };
 });
@@ -97,6 +116,21 @@ async function usageByName(): Promise<Record<string, any>> {
   return Object.fromEntries(resources.map((r) => [r.name, r]));
 }
 
+function observeGauge(
+  name: string,
+): Array<{ value: number; attributes: Record<string, unknown> }> {
+  const observations: Array<{
+    value: number;
+    attributes: Record<string, unknown>;
+  }> = [];
+  mockGaugeCallbacks.get(name)!({
+    observe: (value: number, attributes: Record<string, unknown>) => {
+      observations.push({ value, attributes });
+    },
+  });
+  return observations;
+}
+
 describe("StatsDataPodUsage", () => {
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -150,6 +184,46 @@ describe("StatsDataPodUsage", () => {
     expect(usage).toHaveLength(1);
     expect(usage[0].cpuLatest).toBe(250);
     expect(usage[0].memoryLatest).toBe(64 * 1024);
+  });
+
+  test("registers the namespace CPU and memory gauges with their units", async () => {
+    mockCreateObservableGauge.mockClear();
+
+    await StatsDataPodUsageSetup(config);
+
+    expect(mockCreateObservableGauge).toHaveBeenCalledWith(
+      "kubernetes.stats.namespaces.cpu",
+      expect.any(Function),
+      { description: "CPU usage in millicores for each namespace", unit: "m" },
+    );
+    expect(mockCreateObservableGauge).toHaveBeenCalledWith(
+      "kubernetes.stats.namespaces.memory",
+      expect.any(Function),
+      { description: "Memory usage in bytes for each namespace", unit: "By" },
+    );
+  });
+
+  test("exposes CPU and memory consumption per namespace as OTel gauges", async () => {
+    setKubectl(
+      [
+        pod("pod-a", "default", []),
+        pod("pod-b", "default", []),
+        pod("pod-c", "kube-system", []),
+        pod("pod-d", "no-usage", []),
+      ],
+      "default pod-a 250m 64Mi\ndefault pod-b 50m 32Mi\nkube-system pod-c 1 1Gi\n",
+    );
+
+    await StatsDataPodUsageRunCapture(config);
+
+    expect(observeGauge("kubernetes.stats.namespaces.cpu")).toEqual([
+      { value: 300, attributes: { namespace: "default" } },
+      { value: 1000, attributes: { namespace: "kube-system" } },
+    ]);
+    expect(observeGauge("kubernetes.stats.namespaces.memory")).toEqual([
+      { value: 96 * 1024 * 1024, attributes: { namespace: "default" } },
+      { value: 1024 * 1024 * 1024, attributes: { namespace: "kube-system" } },
+    ]);
   });
 
   test("increments the capture version after a successful capture", async () => {

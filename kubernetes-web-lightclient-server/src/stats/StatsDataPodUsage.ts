@@ -4,7 +4,7 @@ import * as path from "path";
 import { Config } from "../Config";
 import { PodResourceMeasurement } from "../model/PodResourceMeasurement";
 import { PodUsageStats } from "../model/PodUsageStats";
-import { OTelLogger, OTelTracer } from "../OTelContext";
+import { OTelLogger, OTelMeter, OTelTracer } from "../OTelContext";
 import { BuildEtag } from "./StatsEtag";
 import { kubernetesCommand } from "./StatsDataUtils";
 
@@ -28,7 +28,46 @@ export async function StatsDataPodUsageSetup(config: Config): Promise<void> {
   const filePath = path.join(config.DATA_DIR, POD_USAGE_STATS_FILE);
   podUsageStats = await loadPodUsageStats(filePath);
 
+  StatsDataNamespaceMetricsSetup();
+
   StatsDataPodUsageReconfigure(config);
+}
+
+/**
+ * Register the per-namespace consumption gauges. Their values are aggregated
+ * from the pod usage already captured by this module, so no extra kubectl
+ * call is needed.
+ */
+function StatsDataNamespaceMetricsSetup(): void {
+  OTelMeter().createObservableGauge(
+    "kubernetes.stats.namespaces.cpu",
+    (observableResult) => {
+      for (const [namespace, usage] of AggregateNamespaceUsage()) {
+        if (usage.cpu !== null) {
+          observableResult.observe(usage.cpu, { namespace });
+        }
+      }
+    },
+    {
+      description: "CPU usage in millicores for each namespace",
+      unit: "m",
+    },
+  );
+
+  OTelMeter().createObservableGauge(
+    "kubernetes.stats.namespaces.memory",
+    (observableResult) => {
+      for (const [namespace, usage] of AggregateNamespaceUsage()) {
+        if (usage.memory !== null) {
+          observableResult.observe(usage.memory, { namespace });
+        }
+      }
+    },
+    {
+      description: "Memory usage in bytes for each namespace",
+      unit: "By",
+    },
+  );
 }
 
 /**
@@ -334,6 +373,30 @@ async function persistPodUsageStats(config: Config): Promise<void> {
   } catch (error) {
     logger.error("Failed to persist pod usage stats", error);
   }
+}
+
+type NamespaceUsage = {
+  cpu: number | null;
+  memory: number | null;
+};
+
+function AggregateNamespaceUsage(): Map<string, NamespaceUsage> {
+  const usage = new Map<string, NamespaceUsage>();
+  for (const pod of podResources) {
+    const entry = usage.get(pod.namespace) ?? { cpu: null, memory: null };
+    const cpu =
+      pod.cpuUsage !== null ? parseCpuToMillicores(pod.cpuUsage) : null;
+    if (cpu !== null && Number.isFinite(cpu)) {
+      entry.cpu = (entry.cpu ?? 0) + cpu;
+    }
+    const memoryKiB =
+      pod.memoryUsage !== null ? parseMemoryToKiB(pod.memoryUsage) : null;
+    if (memoryKiB !== null && Number.isFinite(memoryKiB)) {
+      entry.memory = (entry.memory ?? 0) + memoryKiB * 1024;
+    }
+    usage.set(pod.namespace, entry);
+  }
+  return usage;
 }
 
 function parseCpuToMillicores(val: string): number | null {
