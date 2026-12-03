@@ -1,0 +1,43 @@
+# Optional ingress NetworkPolicy for kubernetes-web-lightclient.
+#
+# This file is intentionally NOT referenced by the Kustomization, so it is not
+# applied by default: the ingress-controller namespace and pod labels differ
+# between clusters. Adapt the selectors below, then apply it explicitly:
+#
+#   kubectl apply -f docs/deployments/kubernetes/kubernetes-web-lightclient/optional/networkpolicy.yaml
+#
+# The policy is ingress-only (no egress restriction) so the pod keeps reaching
+# the Kubernetes API server and, when enabled, the external LLM provider.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubernetes-web-lightclient
+  namespace: kubernetes-web-lightclient
+spec:
+  podSelector:
+    matchLabels:
+      app: kubernetes-web-lightclient
+  policyTypes:
+    - Ingress
+  ingress:
+    # Allow the ingress controller to reach the HTTP port. Adjust the
+    # namespace/labels to match your controller (the labels below target
+    # ingress-nginx; other controllers use different labels).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+    # Prometheus scraping (uncomment and adapt to your monitoring setup).
+    # - from:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: monitoring
+    #   ports:
+    #     - protocol: TCP
+    #       port: 8080

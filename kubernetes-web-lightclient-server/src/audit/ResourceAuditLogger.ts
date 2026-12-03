@@ -2,7 +2,8 @@ export type ResourceAuditAction =
   | "kubectl.delete"
   | "kubectl.scale"
   | "kubectl.rollout-restart"
-  | "kubectl.create-job";
+  | "kubectl.create-job"
+  | "kubectl.secret-reveal";
 
 export type ResourceAuditFailureReason = "queue_full" | "not_found" | "error";
 

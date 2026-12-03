@@ -187,20 +187,20 @@ async function PodResourcesCapture(config: Config): Promise<void> {
         const lim = container.resources?.limits;
 
         if (req?.cpu) {
-          const v = parseCpuToMillicores(req.cpu);
+          const v = ParseCpuToMillicores(req.cpu);
           if (v !== null)
             cpuRequestMillicores = (cpuRequestMillicores ?? 0) + v;
         }
         if (req?.memory) {
-          const v = parseMemoryToKiB(req.memory);
+          const v = ParseMemoryToKiB(req.memory);
           if (v !== null) memoryRequestKiB = (memoryRequestKiB ?? 0) + v;
         }
         if (lim?.cpu) {
-          const v = parseCpuToMillicores(lim.cpu);
+          const v = ParseCpuToMillicores(lim.cpu);
           if (v !== null) cpuLimitMillicores = (cpuLimitMillicores ?? 0) + v;
         }
         if (lim?.memory) {
-          const v = parseMemoryToKiB(lim.memory);
+          const v = ParseMemoryToKiB(lim.memory);
           if (v !== null) memoryLimitKiB = (memoryLimitKiB ?? 0) + v;
         }
       }
@@ -237,8 +237,8 @@ async function PodResourcesCapture(config: Config): Promise<void> {
     currentPodKeys.add(podKey);
 
     const cpuMillicores =
-      cpuUsage !== null ? parseCpuToMillicores(cpuUsage) : null;
-    const memKiB = memoryUsage !== null ? parseMemoryToKiB(memoryUsage) : null;
+      cpuUsage !== null ? ParseCpuToMillicores(cpuUsage) : null;
+    const memKiB = memoryUsage !== null ? ParseMemoryToKiB(memoryUsage) : null;
 
     const existing = podUsageStats.get(podKey);
     if (existing) {
@@ -385,12 +385,12 @@ function AggregateNamespaceUsage(): Map<string, NamespaceUsage> {
   for (const pod of podResources) {
     const entry = usage.get(pod.namespace) ?? { cpu: null, memory: null };
     const cpu =
-      pod.cpuUsage !== null ? parseCpuToMillicores(pod.cpuUsage) : null;
+      pod.cpuUsage !== null ? ParseCpuToMillicores(pod.cpuUsage) : null;
     if (cpu !== null && Number.isFinite(cpu)) {
       entry.cpu = (entry.cpu ?? 0) + cpu;
     }
     const memoryKiB =
-      pod.memoryUsage !== null ? parseMemoryToKiB(pod.memoryUsage) : null;
+      pod.memoryUsage !== null ? ParseMemoryToKiB(pod.memoryUsage) : null;
     if (memoryKiB !== null && Number.isFinite(memoryKiB)) {
       entry.memory = (entry.memory ?? 0) + memoryKiB * 1024;
     }
@@ -399,14 +399,14 @@ function AggregateNamespaceUsage(): Map<string, NamespaceUsage> {
   return usage;
 }
 
-function parseCpuToMillicores(val: string): number | null {
+export function ParseCpuToMillicores(val: string): number | null {
   if (!val) return null;
   if (val.endsWith("m")) return parseFloat(val);
   const n = parseFloat(val);
   return isNaN(n) ? null : n * 1000;
 }
 
-function parseMemoryToKiB(val: string): number | null {
+export function ParseMemoryToKiB(val: string): number | null {
   if (!val) return null;
   if (val.endsWith("Ki")) return parseFloat(val);
   if (val.endsWith("Mi")) return parseFloat(val) * 1024;

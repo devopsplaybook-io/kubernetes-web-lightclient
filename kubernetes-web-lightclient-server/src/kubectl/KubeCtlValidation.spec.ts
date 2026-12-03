@@ -1,6 +1,7 @@
 import {
   BuildCommandArgs,
   BuildLogsArgs,
+  BuildSecretRevealArgs,
   IsAllowedResourceType,
   IsValidNamespace,
   IsValidObjectName,
@@ -575,6 +576,39 @@ describe("KubeCtlValidation", () => {
         error: "missing request payload",
         field: "payload",
       });
+    });
+  });
+
+  describe("BuildSecretRevealArgs", () => {
+    test("accepts a valid namespace and name pair", () => {
+      expect(
+        BuildSecretRevealArgs({ namespace: "default", name: "my-secret" }),
+      ).toEqual({ ok: true, namespace: "default", name: "my-secret" });
+    });
+
+    test.each([undefined, null, {}, { name: "x" }])(
+      "rejects a missing namespace with 400 (%j)",
+      (payload) => {
+        expect(BuildSecretRevealArgs(payload as never)).toMatchObject({
+          ok: false,
+          field: "namespace",
+        });
+      },
+    );
+
+    test("rejects an invalid namespace", () => {
+      expect(
+        BuildSecretRevealArgs({ namespace: "Default Namespace", name: "my-secret" }),
+      ).toMatchObject({ ok: false, field: "namespace" });
+    });
+
+    test("rejects a missing or invalid secret name", () => {
+      expect(
+        BuildSecretRevealArgs({ namespace: "default" }),
+      ).toMatchObject({ ok: false, field: "argument" });
+      expect(
+        BuildSecretRevealArgs({ namespace: "default", name: "my-secret;id" }),
+      ).toMatchObject({ ok: false, field: "argument" });
     });
   });
 });

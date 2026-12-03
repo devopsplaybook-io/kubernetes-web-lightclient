@@ -16,7 +16,7 @@ Kubernetes Web LightClient is a web-based user interface for Kubernetes. In its 
 - Shareable per-object deep links: an open details or logs dialog is encoded in the URL query (`dialog`, `name`, `dialogNamespace`) so views survive a refresh and can be bookmarked
 - Global search palette: `Ctrl/Cmd+K` (or `/` when focus is not in an input) searches all enabled resource types and namespaces by object name, namespace, labels, container image, node and IP/pod IP; results are grouped by type with status context and open the object details (Enter) or the filtered list (Shift+Enter) through stable URLs
 - Related tab in the details dialog: owner chain, workload pods, Deployment ReplicaSets, Services and Ingresses selecting the object's labels, referenced ConfigMaps/Secrets, the pod's node and the object's Events — every entry navigates to its own details or filtered view
-- Optional LLM Recommendations: an analysis and advice on the current cluster, generated on a schedule (default: every Monday) or on demand, displayed in the Stats section and sent to the [notifications service](https://github.com/devopsplaybook-io/notifications) when enabled; notifications are sent with source `kubernetes-web-lightclient` suffixed with the normalized application name (e.g. `kubernetes-web-lightclient-kubernetes`) when `APPLICATION_TITLE` is set
+- Optional LLM Recommendations: an analysis and advice on the current cluster, generated on a schedule (default: every Monday) or on demand, displayed in the Stats section and sent to the [notifications service](https://github.com/devopsplaybook-io/notifications) when enabled; notifications are sent with source `kubernetes-web-lightclient` suffixed with the normalized application name (e.g. `kubernetes-web-lightclient-kubernetes`) when `APPLICATION_TITLE` is set. When enabled, an aggregated summary of cluster statistics is sent to the configured external LLM provider; pod names are excluded by default (`LLM_RECOMMENDATION_INCLUDE_POD_NAMES`) and the summary is bounded (`LLM_RECOMMENDATION_TOP_N`, `LLM_RECOMMENDATION_MAX_SUMMARY_CHARS`), see [LLM recommendations and external data flow](#llm-recommendations-and-external-data-flow)
 - Shared web UI with persisted theme preferences, accessible alerts and loading indicators, and offline status
 
 ![Pods Screenshot](docs/images/pods.png?raw=true)
@@ -101,6 +101,9 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | LLM_API_URL                                             | Chat completions endpoint of the LLM provider                                                                         | https://api.deepseek.com/chat/completions | Config file or environment variable |
 | LLM_MODEL                                               | LLM model to use for recommendations                                                                                  | deepseek-chat | Config file or environment variable |
 | LLM_RECOMMENDATIONS_CRON                                | Cron schedule for generating recommendations                                                                          | 0 8 * * 1 (every Monday at 08:00) | Config file or environment variable |
+| LLM_RECOMMENDATION_INCLUDE_POD_NAMES                    | Include pod names in the summary sent to the LLM provider                                                             | false         | Config file or environment variable |
+| LLM_RECOMMENDATION_TOP_N                                | Number of top nodes and top pod offenders included in the LLM summary                                                | 20            | Config file or environment variable |
+| LLM_RECOMMENDATION_MAX_SUMMARY_CHARS                    | Maximum length of the LLM summary before it is truncated                                                              | 12000         | Config file or environment variable |
 | NOTIFICATIONS_API                                      | Notifications service API endpoint (e.g. `https://notifications.example.com/api/notifications`)                       | (empty)       | Config file or environment variable |
 | NOTIFICATIONS_TOKEN                                    | Notifications service API token                                                                                       | (empty)       | Config file or environment variable |
 | API_TOKENS_MAX_PER_USER                                | Maximum number of API tokens per user                                                                                 | 100           | Config file or environment variable |
@@ -116,6 +119,7 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | AUTH_RATE_LIMIT_REFRESH_MAX                            | Session refreshes allowed per rate-limit window (`<= 0` disables)                                                     | 60            | Config file or environment variable |
 | AUTH_RATE_LIMIT_WINDOW_SECONDS                         | Rate-limit window, in seconds                                                                                         | 60            | Config file or environment variable |
 | CORS_POLICY_ORIGIN                                     | Comma-separated list of browser origins allowed to call the API. Empty emits no CORS headers (same-origin UI only); `*` allows any origin and is insecure | (empty) | Config file or environment variable |
+| TRUST_PROXY                                            | Trusted proxy peer(s) for `req.ip` (used by rate limiting and audit): `false` (socket peer only), `true` (trust all), or a comma-separated IP/CIDR list such as `10.0.0.0/8`. Numeric hop counts are rejected (fail closed). Read at startup | false | Config file or environment variable |
 
 Changes to the configuration file are applied without restarting the process: stats capture intervals, the request queue settings and the LLM recommendation clients/cron schedule are re-armed when the file is reloaded.
 
@@ -134,13 +138,24 @@ The example deployment mounts a 1 GiB PersistentVolumeClaim at `DATA_DIR` (`/dat
 
 Because the volume contains credentials material and cluster inventory, it must be encrypted at rest (via an encrypted StorageClass or cluster-level disk encryption), its access must be restricted to this workload, and its retention/backup rules must match the sensitivity of the data.
 
-From this release, Secret entries in cached resource listings are redacted before they are written: `data`, `stringData` and the `kubectl.kubernetes.io/last-applied-configuration` annotation are removed, and a legacy unredacted `cache/secret.json` is deleted at startup. Live single-object requests can still return Secret contents to users holding the `k8s:read` scope.
+From this release, Secret entries in cached resource listings are redacted before they are written: `data`, `stringData` and the `kubectl.kubernetes.io/last-applied-configuration` annotation are removed, and a legacy unredacted `cache/secret.json` is deleted at startup. The command API applies the same redaction to every `get secret` JSON response, so secrets are never returned through it. Revealing Secret values is a separate, admin-only, audited action: `POST /api/kubectl/command/secret-reveal` (see the Command API section) lists the keys and base64 values of a single Secret in a namespace, records a `kubectl.secret-reveal` audit event, and requires the Kubernetes RBAC rule for secrets plus the `admin` role or `admin` scope.
 
 ## Stats API
 
 The stats endpoints (`/api/stats/nodes`, `/api/stats/pod-resources`, `/api/stats/pod-usage`, `/api/stats/recommendation`) support conditional GETs: every `200` response carries an `ETag` and `Cache-Control: private, no-cache`, and a request with a matching `If-None-Match` header is answered with an empty `304 Not Modified` without rebuilding the payload. The web UI polls `/stats/nodes` and `/stats/pod-usage` at the user refresh interval, `/stats/pod-resources` at the `POD_RESOURCES_FETCH_FREQUENCY` cadence (30 minutes) and fetches the LLM recommendation on demand only.
 
 The node stats history is downsampled server-side to at most 360 measurements per node, so the payload does not grow with `STATS_RETENTION`. No additional configuration parameter is required.
+
+## LLM recommendations and external data flow
+
+LLM recommendations are disabled by default (`LLM_RECOMMENDATIONS_ENABLED`). When enabled, the server builds a compact, aggregated summary of cluster statistics and sends it to the OpenAI-compatible provider configured by `LLM_API_URL`/`LLM_MODEL` together with the instruction prompt. The summary is capped so the payload stays bounded and predictable:
+
+- a header with node, pod and namespace counts;
+- the top `LLM_RECOMMENDATION_TOP_N` nodes by CPU and by memory (default 20), with readiness, capacity, requests, limits and usage;
+- per-namespace totals (pods, restarts, summed CPU and memory where known);
+- the top `LLM_RECOMMENDATION_TOP_N` pod offenders by restarts, memory and CPU, ranked (`pod=#N`) without pod names unless `LLM_RECOMMENDATION_INCLUDE_POD_NAMES` is `true`.
+
+The final string is truncated to `LLM_RECOMMENDATION_MAX_SUMMARY_CHARS` (default 12000) with a `[summary truncated]` marker. No manifests, Secrets, logs, environment variables, labels/annotations or object bodies are sent — only aggregated numeric statistics and, if opted in, pod names. Review your provider's data-retention policy before enabling the feature in a sensitive cluster, and keep the egress needed to reach `LLM_API_URL` open (the optional NetworkPolicy does not restrict egress). When notifications are enabled, the generated recommendation text is also posted to the notifications service.
 
 ## Authentication
 
@@ -171,7 +186,7 @@ Every application API route enforces the live role and scopes of the authenticat
 | `k8s:read`   | List resources (`/api/resources/*`), read pod logs, and run `get`/`describe` kubectl commands   |
 | `k8s:write`  | `rollout restart`, `scale` and `create` kubectl commands                                       |
 | `stats:read` | Read the stats endpoints (`/api/stats/nodes`, `pod-resources`, `pod-usage`, `recommendation`)    |
-| `admin`      | Admin-only routes: `POST /api/resources/refresh`, `POST /api/stats/recommendation/regenerate`, kubectl `delete` |
+| `admin`      | Admin-only routes: `POST /api/resources/refresh`, forced list-cache refresh (`GET /api/resources/data/<type>?force=true`), `POST /api/stats/recommendation/regenerate`, kubectl `delete`, Secret reveal (`POST /api/kubectl/command/secret-reveal`) |
 
 Users created with `POST /api/users` without a role or scopes start with role `user` and no scopes, and users created before the role/scope migration default to the `admin` role. An administrator can now set the role and scopes at creation time in the web UI, or change them later from Settings → Users (or with `PUT /api/users/:id` and body `{"scopes":["k8s:read","stats:read"]}`, adding `k8s:write` where mutations are needed). Only `/api/status`, the static web UI and the user-management endpoints (admin-only, with self-service session/password/token routes) are reachable without an application scope.
 
@@ -245,9 +260,15 @@ Payload schema: `namespace` (required), `pod` (required), `container` (optional)
 
 When a container of the pod cannot start yet (for example `ImagePullBackOff`, `ErrImagePull`, `CreateContainerConfigError` or `CrashLoopBackOff`), the route answers `409` with `{"error":"Container is waiting: <reason>","reason":"<reason>","container":"<container>","requestId":"..."}` instead of a generic failure. The log dialog explains the reason, shows the pod conditions and warning events, and offers a retry and the previous logs.
 
+### `POST /api/kubectl/command/secret-reveal`
+
+Payload schema: `namespace` (required) and `name` (required, the Secret name). The caller must be authenticated and hold the `admin` role or the `admin` scope (otherwise `403`), and the Kubernetes RBAC rule for secrets must be granted. The response is `200` with `{"result": "<gzip+base64 Secret JSON>"}` containing the Secret's `data` (base64 values); every call is recorded as a `kubectl.secret-reveal` audit event with the actor, namespace and name. This is the only route that returns Secret contents; a regular `get` of a Secret is redacted like the listings.
+
 ### Resource selections
 
 `GET /api/resources/selections` returns the user's selected resource types and list preferences. `PUT /api/resources/selections` updates them: `selectedIds` and `listPreferences` are independent, and a field omitted from the body keeps its stored value. `POST /api/resources/selections` is an alias of `PUT`. A body without either field (including no body at all) returns `400`. All three routes require the `k8s:read` scope.
+
+`GET /api/resources/data/<type>?force=true` invalidates the cache for that type before listing. Forcing a cache bypass is admin-only: a caller without the `admin` role or `admin` scope receives `403` and the cache is left untouched. Requests without `force` keep serving from the cache (`CACHE_TTL`) to any `k8s:read` caller.
 
 ### Error responses
 

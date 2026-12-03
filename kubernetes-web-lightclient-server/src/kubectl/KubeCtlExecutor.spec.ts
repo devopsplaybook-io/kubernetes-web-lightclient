@@ -22,7 +22,8 @@ import {
   IsKubeObjectNotFoundError,
   KubeCtlExecutor,
   KubeCtlExecutorGetInstance,
-  RedactSecretList,
+  RedactSecretPayloads,
+  ShouldRedactSecretGet,
 } from "./KubeCtlExecutor";
 import { RequestQueueInit } from "../queue/RequestQueue";
 
@@ -264,12 +265,133 @@ describe("KubeCtlExecutor", () => {
     callbacks[0](null, "not-json");
     await expect(pending).rejects.toThrow();
   });
+
+  test("executeCommand redacts a Secret list get (-A) through the command API", async () => {
+    const pending = executor.executeCommand([
+      "get",
+      "secret",
+      "-A",
+      "-o",
+      "json",
+    ]);
+    callbacks[0](
+      null,
+      JSON.stringify({
+        items: [
+          {
+            metadata: { name: "my-secret", namespace: "default" },
+            data: { password: "c3VwZXItc2VjcmV0" },
+            stringData: { user: "admin" },
+          },
+        ],
+      }),
+    );
+
+    const decoded = decode(await pending);
+    expect(decoded).not.toContain("c3VwZXItc2VjcmV0");
+    const list = JSON.parse(decoded);
+    expect(list.items[0].metadata.name).toBe("my-secret");
+    expect(list.items[0].data).toBeUndefined();
+    expect(list.items[0].stringData).toBeUndefined();
+  });
+
+  test("executeCommand redacts a single Secret get through the command API", async () => {
+    const pending = executor.executeCommand([
+      "get",
+      "secret",
+      "my-secret",
+      "-n",
+      "default",
+      "-o",
+      "json",
+    ]);
+    callbacks[0](
+      null,
+      JSON.stringify({
+        metadata: { name: "my-secret", namespace: "default" },
+        data: { password: "c3VwZXItc2VjcmV0" },
+      }),
+    );
+
+    const decoded = decode(await pending);
+    expect(decoded).not.toContain("c3VwZXItc2VjcmV0");
+    expect(JSON.parse(decoded).data).toBeUndefined();
+    expect(JSON.parse(decoded).metadata.name).toBe("my-secret");
+  });
+
+  test("executeCommand leaves non-Secret gets unchanged", async () => {
+    const payload = JSON.stringify({
+      items: [{ metadata: { name: "my-config" }, data: { key: "value" } }],
+    });
+    const pending = executor.executeCommand([
+      "get",
+      "configmap",
+      "-A",
+      "-o",
+      "json",
+    ]);
+    callbacks[0](null, payload);
+    expect(decode(await pending)).toBe(payload);
+  });
+
+  test("executeCommand leaves text (non-JSON) Secret output unchanged", async () => {
+    const pending = executor.executeCommand(["get", "secret", "-A"]);
+    callbacks[0](null, "NAME   TYPE   DATA   AGE\nmy-secret   Opaque   1   3d");
+    expect(decode(await pending)).toContain("my-secret   Opaque");
+  });
+
+  test("executeSecretReveal builds a fixed argv and returns unredacted output", async () => {
+    const pending = executor.executeSecretReveal("default", "my-secret", 20000);
+    expect(execFileMock).toHaveBeenCalledWith(
+      "kubectl",
+      ["get", "secret", "my-secret", "-n", "default", "-o", "json"],
+      { timeout: 0, maxBuffer: 1024 * 1024 * 64 },
+      expect.any(Function),
+    );
+
+    const payload = JSON.stringify({
+      metadata: { name: "my-secret", namespace: "default" },
+      data: { password: "c3VwZXItc2VjcmV0" },
+    });
+    callbacks[0](null, payload);
+    expect(decode(await pending)).toBe(payload);
+  });
 });
 
-describe("RedactSecretList", () => {
+describe("ShouldRedactSecretGet", () => {
+  test("matches list and single-object Secret JSON gets", () => {
+    expect(ShouldRedactSecretGet(["get", "secret", "-A", "-o", "json"])).toBe(
+      true,
+    );
+    expect(
+      ShouldRedactSecretGet([
+        "get",
+        "secrets",
+        "my-secret",
+        "-n",
+        "default",
+        "-o",
+        "json",
+      ]),
+    ).toBe(true);
+  });
+
+  test("ignores non-secret, non-get and text output", () => {
+    expect(ShouldRedactSecretGet(["get", "configmap", "-o", "json"])).toBe(
+      false,
+    );
+    expect(ShouldRedactSecretGet(["describe", "secret", "my-secret"])).toBe(
+      false,
+    );
+    expect(ShouldRedactSecretGet(["get", "secret", "-A"])).toBe(false);
+    expect(ShouldRedactSecretGet([])).toBe(false);
+  });
+});
+
+describe("RedactSecretPayloads", () => {
   test("removes Secret data, stringData and the last-applied annotation", () => {
     const redacted = JSON.parse(
-      RedactSecretList(
+      RedactSecretPayloads(
         JSON.stringify({
           items: [
             {
@@ -296,9 +418,22 @@ describe("RedactSecretList", () => {
     ).toBeUndefined();
   });
 
+  test("redacts a single Secret object", () => {
+    const redacted = JSON.parse(
+      RedactSecretPayloads(
+        JSON.stringify({
+          metadata: { name: "single" },
+          data: { password: "c2VjcmV0" },
+        }),
+      ),
+    );
+    expect(redacted.metadata.name).toBe("single");
+    expect(redacted.data).toBeUndefined();
+  });
+
   test("throws on invalid JSON so the raw payload can never be cached", () => {
-    expect(() => RedactSecretList("{not-json")).toThrow();
-    expect(() => RedactSecretList("null")).toThrow(
+    expect(() => RedactSecretPayloads("{not-json")).toThrow();
+    expect(() => RedactSecretPayloads("null")).toThrow(
       "Secret list payload is not a JSON object",
     );
   });

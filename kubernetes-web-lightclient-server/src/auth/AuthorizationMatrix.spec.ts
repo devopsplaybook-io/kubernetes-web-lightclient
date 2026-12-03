@@ -59,11 +59,13 @@ jest.mock("../OTelContext", () => ({
 
 const mockExecuteCommand = jest.fn();
 const mockExecuteGetRequest = jest.fn();
+const mockExecuteSecretReveal = jest.fn();
 
 jest.mock("../kubectl/KubeCtlExecutor", () => ({
   KubeCtlExecutorGetInstance: () => ({
     executeCommand: mockExecuteCommand,
     executeGetRequest: mockExecuteGetRequest,
+    executeSecretReveal: mockExecuteSecretReveal,
   }),
   IsKubeObjectNotFoundError: () => false,
 }));
@@ -219,6 +221,7 @@ beforeEach(async () => {
 
   mockExecuteCommand.mockResolvedValue("COMPRESSED_OUTPUT");
   mockExecuteGetRequest.mockResolvedValue("COMPRESSED_DATA");
+  mockExecuteSecretReveal.mockResolvedValue("REVEALED_DATA");
 
   const cache = {
     get: jest.fn(async () => null),
@@ -359,6 +362,19 @@ const ROUTE_CASES: RouteCase[] = [
   {
     method: "POST",
     url: "/api/resources/refresh",
+    allowed: ["operator", "admin"],
+    forbidden: ["reader", "writer", "plain"],
+  },
+  {
+    method: "GET",
+    url: "/api/resources/data/pod?force=true",
+    allowed: ["operator", "admin"],
+    forbidden: ["reader", "writer", "plain"],
+  },
+  {
+    method: "POST",
+    url: "/api/kubectl/command/secret-reveal",
+    payload: { namespace: "default", name: "my-secret" },
     allowed: ["operator", "admin"],
     forbidden: ["reader", "writer", "plain"],
   },

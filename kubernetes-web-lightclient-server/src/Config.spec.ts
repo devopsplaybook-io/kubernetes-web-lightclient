@@ -16,7 +16,7 @@ import {
   AuthSessionPolicyLog,
   ConfigBase,
 } from "@devopsplaybook.io/common-utils";
-import { Config } from "./Config";
+import { Config, ParseTrustProxySetting } from "./Config";
 
 describe("session configuration", () => {
   const ENV_KEYS = ["JWT_VALIDITY_DURATION", "JWT_SESSION_MAX_DURATION"];
@@ -123,5 +123,106 @@ describe("session configuration", () => {
     expect(lines).toContain(
       "Auth session policy error: JWT_VALIDITY_DURATION 60s is below the 3600s minimum; declare an explicit exception for a deliberately short session",
     );
+  });
+});
+
+describe("proxy and LLM recommendation configuration", () => {
+  const ENV_KEYS = [
+    "TRUST_PROXY",
+    "LLM_RECOMMENDATION_INCLUDE_POD_NAMES",
+    "LLM_RECOMMENDATION_TOP_N",
+    "LLM_RECOMMENDATION_MAX_SUMMARY_CHARS",
+  ];
+  const savedEnv: Record<string, string | undefined> = {};
+  let tmpDir: string;
+
+  beforeEach(() => {
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-web-config-proxy-"));
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedEnv[key];
+      }
+    }
+    fs.removeSync(tmpDir);
+  });
+
+  function newConfig(): Config {
+    const config = new Config();
+    config.CONFIG_FILE = path.join(tmpDir, "config.json");
+    return config;
+  }
+
+  describe("ParseTrustProxySetting", () => {
+    test("fails closed by default and for invalid values", () => {
+      expect(ParseTrustProxySetting("")).toBe(false);
+      expect(ParseTrustProxySetting(undefined)).toBe(false);
+      expect(ParseTrustProxySetting("false")).toBe(false);
+      expect(ParseTrustProxySetting("0")).toBe(false);
+      expect(ParseTrustProxySetting("no")).toBe(false);
+      expect(ParseTrustProxySetting("not-an-address")).toBe(false);
+      expect(ParseTrustProxySetting("999.1.1.1")).toBe(false);
+    });
+
+    test("accepts the trusting booleans", () => {
+      expect(ParseTrustProxySetting(true)).toBe(true);
+      expect(ParseTrustProxySetting("true")).toBe(true);
+      expect(ParseTrustProxySetting("yes")).toBe(true);
+      expect(ParseTrustProxySetting("on")).toBe(true);
+    });
+
+    test("accepts a trusted-proxy IP/CIDR list and named ranges", () => {
+      expect(ParseTrustProxySetting("10.0.0.0/8,192.168.1.1")).toBe(
+        "10.0.0.0/8,192.168.1.1",
+      );
+      expect(ParseTrustProxySetting("loopback")).toBe("loopback");
+      expect(ParseTrustProxySetting("fd00::/8")).toBe("fd00::/8");
+    });
+
+    test("rejects numeric hop counts (this Fastify build fails closed on them)", () => {
+      expect(ParseTrustProxySetting("2")).toBe(false);
+      expect(ParseTrustProxySetting(2)).toBe(false);
+    });
+  });
+
+  test("TRUST_PROXY defaults to disabled", async () => {
+    const config = newConfig();
+    await config.reload();
+    expect(config.TRUST_PROXY).toBe("");
+    expect(ParseTrustProxySetting(config.TRUST_PROXY)).toBe(false);
+  });
+
+  test("TRUST_PROXY reads a trusted-proxy list from the environment", async () => {
+    process.env.TRUST_PROXY = "10.0.0.0/8";
+    const config = newConfig();
+    await config.reload();
+    expect(ParseTrustProxySetting(config.TRUST_PROXY)).toBe("10.0.0.0/8");
+  });
+
+  test("LLM recommendation privacy defaults are capped and hide pod names", async () => {
+    const config = newConfig();
+    await config.reload();
+    expect(config.LLM_RECOMMENDATION_INCLUDE_POD_NAMES).toBe(false);
+    expect(config.LLM_RECOMMENDATION_TOP_N).toBe(20);
+    expect(config.LLM_RECOMMENDATION_MAX_SUMMARY_CHARS).toBe(12000);
+  });
+
+  test("LLM recommendation settings can be overridden from the environment", async () => {
+    process.env.LLM_RECOMMENDATION_INCLUDE_POD_NAMES = "true";
+    process.env.LLM_RECOMMENDATION_TOP_N = "5";
+    process.env.LLM_RECOMMENDATION_MAX_SUMMARY_CHARS = "2000";
+    const config = newConfig();
+    await config.reload();
+    expect(config.LLM_RECOMMENDATION_INCLUDE_POD_NAMES).toBe(true);
+    expect(config.LLM_RECOMMENDATION_TOP_N).toBe(5);
+    expect(config.LLM_RECOMMENDATION_MAX_SUMMARY_CHARS).toBe(2000);
   });
 });

@@ -122,7 +122,27 @@ describe("StatsDataRecommendation", () => {
   });
 
   describe("BuildRecommendationSummary", () => {
-    test("includes nodes, pods and known resource values only", () => {
+    function pod(
+      name: string,
+      namespace: string,
+      cpuUsage: string | null = null,
+      memoryUsage: string | null = null,
+    ): PodResourceMeasurement {
+      return new PodResourceMeasurement({
+        name,
+        namespace,
+        node: "node-1",
+        cpuRequest: "100m",
+        cpuLimit: "500m",
+        memoryRequest: null,
+        memoryLimit: null,
+        cpuUsage,
+        memoryUsage,
+        timestamp: new Date("2026-08-01T10:00:00Z"),
+      });
+    }
+
+    test("aggregates namespaces and hides pod names by default", () => {
       const nodeStats = [
         new StatsNodeMesurement({
           node: "node-1",
@@ -133,62 +153,129 @@ describe("StatsDataRecommendation", () => {
           podRestarts: 2,
         }),
       ];
-      const podResources = [
-        new PodResourceMeasurement({
-          name: "app-pod",
-          namespace: "default",
-          node: "node-1",
-          cpuRequest: "100m",
-          cpuLimit: "500m",
-          memoryRequest: null,
-          memoryLimit: null,
-          cpuUsage: "45m",
-          memoryUsage: null,
-          timestamp: new Date("2026-08-01T10:00:00Z"),
-        }),
-      ];
       const podStatuses = new Map([
         ["default/app-pod", { status: "Running", restarts: 3 }],
       ]);
 
       const summary = BuildRecommendationSummary(
         nodeStats,
-        podResources,
+        [pod("app-pod", "default", "45m", "200Mi")],
         podStatuses,
       );
 
-      expect(summary).toContain("Nodes: 1, Pods: 1");
+      expect(summary).toContain("Nodes: 1, Pods: 1, Namespaces: 1");
       expect(summary).toContain("node=node-1 cpu=12.3% pods=18 podRestarts=2");
-      expect(summary).not.toContain("mem=");
       expect(summary).toContain(
-        "ns=default pod=app-pod status=Running restarts=3 " +
-          "cpuReq=100m cpuLim=500m cpuUse=45m",
+        "ns=default pods=1 restarts=3 cpuUse=45m memUse=200.00Mi",
       );
+      expect(summary).toContain(
+        "pod=#1 ns=default status=Running restarts=3 cpuUse=45m memUse=200.00Mi",
+      );
+      // Pod names never leave the cluster unless explicitly enabled.
+      expect(summary).not.toContain("app-pod");
       expect(summary).not.toContain("memReq=");
     });
 
-    test("omits status when pod is unknown", () => {
+    test("includes pod names when explicitly requested", () => {
       const summary = BuildRecommendationSummary(
         [],
-        [
-          new PodResourceMeasurement({
-            name: "app-pod",
-            namespace: "default",
-            node: "node-1",
-            cpuRequest: null,
-            cpuLimit: null,
-            memoryRequest: null,
-            memoryLimit: null,
-            cpuUsage: null,
-            memoryUsage: null,
-            timestamp: new Date(),
-          }),
-        ],
+        [pod("app-pod", "default", "45m", "200Mi")],
+        new Map([["default/app-pod", { status: "Running", restarts: 3 }]]),
+        { includePodNames: true },
+      );
+      expect(summary).toContain("pod=#1 ns=default name=app-pod");
+    });
+
+    test("omits status and usage when they are unknown", () => {
+      const summary = BuildRecommendationSummary(
+        [],
+        [pod("app-pod", "default")],
         new Map(),
       );
-      expect(summary).toContain("ns=default pod=app-pod");
+      expect(summary).toContain("pod=#1 ns=default restarts=0");
       expect(summary).not.toContain("status=");
-      expect(summary).not.toContain("restarts=");
+      expect(summary).not.toContain("cpuUse=");
+      expect(summary).not.toContain("memUse=");
+    });
+
+    test("caps nodes and namespaces to topN", () => {
+      const nodeStats = ["n1", "n2", "n3"].map(
+        (node, index) =>
+          new StatsNodeMesurement({
+            node,
+            cpuUsage: 10 * (index + 1),
+            memoryUsage: 5,
+            pods: 1,
+            timestamp: new Date("2026-08-01T10:00:00Z"),
+            podRestarts: 0,
+          }),
+      );
+      const pods = [
+        pod("a", "ns-a"),
+        pod("b", "ns-b"),
+        pod("c", "ns-c"),
+      ];
+      const summary = BuildRecommendationSummary(
+        nodeStats,
+        pods,
+        new Map(),
+        { topN: 2 },
+      );
+
+      // Highest CPU nodes are kept (n3, n2), the lowest (n1) is dropped.
+      expect(summary).toContain("node=n3");
+      expect(summary).toContain("node=n2");
+      expect(summary).not.toContain("node=n1");
+      // Only two namespace lines are emitted (plus the header line).
+      const namespaceLines = summary
+        .split("\n")
+        .filter((line) => line.startsWith("ns="));
+      expect(namespaceLines).toHaveLength(2);
+    });
+
+    test("caps pod offenders to topN and orders them by restarts, memory then cpu", () => {
+      const pods = [
+        pod("low-restarts", "default", "10m", "100Mi"),
+        pod("high-memory", "default", "10m", "300Mi"),
+        pod("high-restarts", "default", "10m", "50Mi"),
+      ];
+      const statuses = new Map([
+        ["default/low-restarts", { status: "Running", restarts: 1 }],
+        ["default/high-memory", { status: "Running", restarts: 1 }],
+        ["default/high-restarts", { status: "Running", restarts: 5 }],
+      ]);
+
+      const summary = BuildRecommendationSummary([], pods, statuses, {
+        includePodNames: true,
+        topN: 2,
+      });
+
+      expect(summary).toContain("name=high-restarts");
+      expect(summary).toContain("name=high-memory");
+      expect(summary).not.toContain("name=low-restarts");
+      // Restarts ordering: the high-restarts pod is rank #1.
+      expect(summary).toContain("pod=#1 ns=default name=high-restarts");
+    });
+
+    test("truncates the summary to maxChars with an explicit marker", () => {
+      const pods: PodResourceMeasurement[] = [];
+      const statuses = new Map<
+        string,
+        { status: string; restarts: number }
+      >();
+      for (let i = 0; i < 300; i++) {
+        const name = `pod-${i}`;
+        pods.push(pod(name, `ns-${i}`, "10m", "100Mi"));
+        statuses.set(`ns-${i}/${name}`, { status: "Running", restarts: i });
+      }
+
+      const summary = BuildRecommendationSummary([], pods, statuses, {
+        includePodNames: true,
+        maxChars: 1000,
+      });
+
+      expect(summary.length).toBeLessThanOrEqual(1000);
+      expect(summary).toContain("summary truncated");
     });
   });
 

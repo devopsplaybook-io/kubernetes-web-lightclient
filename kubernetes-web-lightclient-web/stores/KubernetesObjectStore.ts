@@ -5,6 +5,7 @@ import { ResourceService } from "~~/services/ResourceService";
 import { handleStaleObjectError } from "~~/services/KubernetesUtils";
 import { permissionDenialForError } from "~~/services/PermissionErrors";
 import { FilterKubernetesItems, ParseKeywords } from "~~/services/KeywordFilter";
+import { CurrentUserStore } from "~~/stores/CurrentUserStore";
 import axios from "axios";
 import { UtilsDecompressData } from "~/services/Utils";
 
@@ -328,10 +329,15 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
       this.loading = true;
       this.loadingTypes[type] = true;
 
-      const force = _forceRefreshTypes.has(type);
-      if (force) {
+      const requested = _forceRefreshTypes.has(type);
+      if (requested) {
         _forceRefreshTypes.delete(type);
       }
+      // The server only honours ?force=true for admins (it clears the shared
+      // cache and runs a synchronous kubectl get). Non-admins still reload,
+      // just without server-side cache invalidation, so they are not sent a
+      // forced URL that would be rejected with 403.
+      const force = requested && CurrentUserStore().hasAdminScope;
 
       try {
         const url = await ResourceService.getDataUrl(type, force);

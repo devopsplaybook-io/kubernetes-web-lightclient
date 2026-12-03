@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyRequest, RequestGenericInterface } from "fastify";
 import { AuthGetLiveUser } from "@devopsplaybook.io/common-utils";
 import {
+  RequireAdmin,
   RequireScope,
   ScopeForKubectlCommand,
 } from "../auth/Authorization";
@@ -19,7 +20,10 @@ import {
   IsKubeObjectNotFoundError,
   KubeCtlExecutorGetInstance,
 } from "./KubeCtlExecutor";
-import { BuildCommandArgs } from "./KubeCtlValidation";
+import {
+  BuildCommandArgs,
+  BuildSecretRevealArgs,
+} from "./KubeCtlValidation";
 
 const logger = OTelLogger().createModuleLogger("KubeCtlCommandRoutes");
 const resourceAudit = CreateResourceAuditHandler(
@@ -27,6 +31,7 @@ const resourceAudit = CreateResourceAuditHandler(
 );
 
 const AUDIT_ROUTE = "POST /api/kubectl/command";
+const SECRET_REVEAL_AUDIT_ROUTE = "POST /api/kubectl/command/secret-reveal";
 
 function AuditActionFor(command: string): ResourceAuditAction | null {
   switch (command) {
@@ -95,6 +100,44 @@ function EmitResourceAuditFailure(
   if (event) {
     resourceAudit({ ...event, outcome: "failure", reason });
   }
+}
+
+/**
+ * Shared failure mapping for the executor-backed routes: queue-full (429),
+ * missing object (404) and any other kubectl failure (sanitized 502). The
+ * audit event is recorded with the matching reason; error details are only
+ * logged server-side and never returned to the client.
+ */
+function HandleExecutorError(
+  req: FastifyRequest,
+  res: any,
+  error: unknown,
+  auditEvent: ResourceAuditEvent | null,
+  errorLabel: string,
+): any {
+  if (IsRequestQueueFullError(error)) {
+    EmitResourceAuditFailure(auditEvent, "queue_full");
+    return res.status(429).send({
+      error: "Server is busy, please retry",
+      requestId: req.id,
+    });
+  }
+  if (IsKubeObjectNotFoundError(error)) {
+    EmitResourceAuditFailure(auditEvent, "not_found");
+    return res.status(404).send({
+      error:
+        "This object no longer exists — it may have been deleted since the list was loaded",
+    });
+  }
+  EmitResourceAuditFailure(auditEvent, "error");
+  const normalized = NormalizeError(error);
+  logger.error(`[${req.id}] ${errorLabel} failed: ${
+    normalized.stack ?? normalized.message
+  }`);
+  return res.status(502).send({
+    error: "kubectl command failed",
+    requestId: req.id,
+  });
 }
 
 export class KubeCtlCommandRoutes {
@@ -170,31 +213,77 @@ export class KubeCtlCommandRoutes {
         }
         return res.status(201).send({ result: commandOutput });
       } catch (error) {
-        if (IsRequestQueueFullError(error)) {
-          EmitResourceAuditFailure(auditEvent, "queue_full");
-          return res.status(429).send({
-            error: "Server is busy, please retry",
-            requestId: req.id,
-          });
-        }
-        if (IsKubeObjectNotFoundError(error)) {
-          EmitResourceAuditFailure(auditEvent, "not_found");
-          return res.status(404).send({
-            error:
-              "This object no longer exists — it may have been deleted since the list was loaded",
-          });
-        }
-        EmitResourceAuditFailure(auditEvent, "error");
-        const normalized = NormalizeError(error);
-        logger.error(
-          `[${req.id}] kubectl ${payload.command} ${payload.object} failed: ${
-            normalized.stack ?? normalized.message
-          }`,
+        return HandleExecutorError(
+          req,
+          res,
+          error,
+          auditEvent,
+          `kubectl ${payload.command} ${payload.object}`,
         );
-        return res.status(502).send({
-          error: "kubectl command failed",
-          requestId: req.id,
-        });
+      } finally {
+        span.end();
+      }
+    });
+
+    // POST /api/kubectl/command/secret-reveal - return the raw contents of a
+    // single Secret. The only unredacted Secret path; admin-gated and audited.
+    interface PostSecretReveal extends RequestGenericInterface {
+      Body: {
+        namespace?: string;
+        name?: string;
+      };
+    }
+    fastify.post<PostSecretReveal>("/secret-reveal", async (req, res) => {
+      const user = await AuthGetLiveUser(req);
+      if (!user) {
+        return res.status(401).send({ error: "Unauthorized" });
+      }
+
+      const validation = BuildSecretRevealArgs(req.body);
+      if (validation.ok === false) {
+        return res
+          .status(400)
+          .send({ error: validation.error, field: validation.field });
+      }
+      if (!(await RequireAdmin(req, res))) {
+        return;
+      }
+
+      const auditEvent: ResourceAuditEvent = {
+        action: "kubectl.secret-reveal",
+        outcome: "success",
+        actorName: user.name,
+        actorId: user.id,
+        route: SECRET_REVEAL_AUDIT_ROUTE,
+        object: "secret",
+        namespace: validation.namespace,
+        target: validation.name,
+        requestId: req.id,
+        ip: req.ip,
+      };
+
+      const span = OTelTracer().startSpan("KubeCtlSecretReveal");
+      span.setAttribute("kubectl.command", "get");
+      span.setAttribute("kubectl.object", "secret");
+      span.setAttribute("kubectl.namespace", validation.namespace);
+
+      try {
+        const executor = KubeCtlExecutorGetInstance();
+        const commandOutput = await executor.executeSecretReveal(
+          validation.namespace,
+          validation.name,
+          20000,
+        );
+        resourceAudit(auditEvent);
+        return res.status(200).send({ result: commandOutput });
+      } catch (error) {
+        return HandleExecutorError(
+          req,
+          res,
+          error,
+          auditEvent,
+          `kubectl secret reveal`,
+        );
       } finally {
         span.end();
       }

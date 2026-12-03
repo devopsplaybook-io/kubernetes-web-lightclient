@@ -12,6 +12,10 @@ import { PodResourceMeasurement } from "../model/PodResourceMeasurement";
 import { StatsNodeMesurement } from "../model/StatsNodeMesurement";
 import { OTelLogger, OTelTracer } from "../OTelContext";
 import { PodResourcesGet, StatsDataGet, kubernetesCommand } from "./StatsData";
+import {
+  ParseCpuToMillicores,
+  ParseMemoryToKiB,
+} from "./StatsDataPodUsage";
 
 const logger = OTelLogger().createModuleLogger("StatsDataRecommendation");
 const RECOMMENDATION_FILE = "llm-recommendation.json";
@@ -185,6 +189,11 @@ async function ExecuteRecommendationGeneration(): Promise<void> {
       nodeStats,
       podResources,
       podStatuses,
+      {
+        includePodNames: config.LLM_RECOMMENDATION_INCLUDE_POD_NAMES === true,
+        topN: Number(config.LLM_RECOMMENDATION_TOP_N),
+        maxChars: Number(config.LLM_RECOMMENDATION_MAX_SUMMARY_CHARS),
+      },
     );
 
     const messages: LLMMessage[] = [
@@ -257,20 +266,95 @@ async function ExecuteRecommendationGeneration(): Promise<void> {
 
 // ── Pure helpers (exported for testing) ───────────────────────────────────────
 
+export interface RecommendationSummaryOptions {
+  includePodNames: boolean;
+  topN: number;
+  maxChars: number;
+}
+
+const DEFAULT_TOP_N = 20;
+const DEFAULT_MAX_SUMMARY_CHARS = 12000;
+const SUMMARY_TRUNCATION_MARKER = "\n[summary truncated]";
+
+function NormalizeSummaryOptions(
+  options?: Partial<RecommendationSummaryOptions>,
+): RecommendationSummaryOptions {
+  const rawTopN = options?.topN;
+  const topN =
+    typeof rawTopN === "number" && Number.isFinite(rawTopN)
+      ? Math.max(1, Math.floor(rawTopN))
+      : DEFAULT_TOP_N;
+  const rawMaxChars = options?.maxChars;
+  const maxChars =
+    typeof rawMaxChars === "number" && Number.isFinite(rawMaxChars)
+      ? Math.max(1000, Math.floor(rawMaxChars))
+      : DEFAULT_MAX_SUMMARY_CHARS;
+  return { includePodNames: options?.includePodNames === true, topN, maxChars };
+}
+
+function FormatCpuMillicores(millicores: number | null): string | null {
+  if (millicores === null || !Number.isFinite(millicores)) {
+    return null;
+  }
+  if (millicores >= 1000) {
+    return `${(millicores / 1000).toFixed(2)}`;
+  }
+  return `${Math.round(millicores)}m`;
+}
+
+function FormatMemoryKiB(kib: number | null): string | null {
+  if (kib === null || !Number.isFinite(kib)) {
+    return null;
+  }
+  if (kib >= 1024 * 1024) {
+    return `${(kib / (1024 * 1024)).toFixed(2)}Gi`;
+  }
+  if (kib >= 1024) {
+    return `${(kib / 1024).toFixed(2)}Mi`;
+  }
+  return `${Math.round(kib)}Ki`;
+}
+
+function CpuMillicores(value: string | null): number | null {
+  return value ? ParseCpuToMillicores(value) : null;
+}
+
+function MemoryKiB(value: string | null): number | null {
+  return value ? ParseMemoryToKiB(value) : null;
+}
+
 /**
- * Build a compact text summary of the cluster for the LLM prompt.
- * Unknown values are omitted to keep the context small.
+ * Build an aggregated, capped text summary of the cluster for the LLM prompt.
+ *
+ * The whole inventory is never serialized: only the totals, the top-N nodes,
+ * the top-N namespaces (aggregated) and the top-N pod "offenders" are sent.
+ * Pod names are replaced by a rank label unless `includePodNames` is set, and
+ * the final string is truncated to `maxChars`.
  */
 export function BuildRecommendationSummary(
   nodeStats: StatsNodeMesurement[],
   podResources: PodResourceMeasurement[],
   podStatuses: Map<string, PodStatusInfo>,
+  options?: Partial<RecommendationSummaryOptions>,
 ): string {
+  const { includePodNames, topN, maxChars } = NormalizeSummaryOptions(options);
   const lines: string[] = [];
 
-  lines.push(`Nodes: ${nodeStats.length}, Pods: ${podResources.length}`);
-  lines.push("Nodes (name, cpu %, memory %, pods):");
-  for (const node of nodeStats) {
+  const namespaces = new Set(podResources.map((pod) => pod.namespace));
+  lines.push(
+    `Nodes: ${nodeStats.length}, Pods: ${podResources.length}, Namespaces: ${namespaces.size}`,
+  );
+
+  // Nodes: at most topN, highest CPU then memory first.
+  const rankedNodes = [...nodeStats]
+    .sort(
+      (a, b) =>
+        (b.cpuUsage ?? -1) - (a.cpuUsage ?? -1) ||
+        (b.memoryUsage ?? -1) - (a.memoryUsage ?? -1),
+    )
+    .slice(0, topN);
+  lines.push("Nodes (node, cpu %, memory %, pods):");
+  for (const node of rankedNodes) {
     const parts = [`node=${node.node}`];
     if (node.cpuUsage !== null) parts.push(`cpu=${node.cpuUsage.toFixed(1)}%`);
     if (node.memoryUsage !== null) {
@@ -283,24 +367,122 @@ export function BuildRecommendationSummary(
     lines.push(parts.join(" "));
   }
 
-  lines.push("Pods (namespace, name, status, restarts, cpu req/limit/usage, memory req/limit/usage):");
+  // Namespaces: aggregated pod count, restart sum and summed usage.
+  interface NamespaceAgg {
+    pods: number;
+    restarts: number;
+    cpuMillicores: number;
+    memoryKiB: number;
+    hasCpu: boolean;
+    hasMemory: boolean;
+  }
+  const namespaceAggs = new Map<string, NamespaceAgg>();
   for (const pod of podResources) {
-    const parts = [`ns=${pod.namespace}`, `pod=${pod.name}`];
-    const statusInfo = podStatuses.get(`${pod.namespace}/${pod.name}`);
-    if (statusInfo) {
-      parts.push(`status=${statusInfo.status}`);
-      parts.push(`restarts=${statusInfo.restarts}`);
+    const agg =
+      namespaceAggs.get(pod.namespace) ??
+      {
+        pods: 0,
+        restarts: 0,
+        cpuMillicores: 0,
+        memoryKiB: 0,
+        hasCpu: false,
+        hasMemory: false,
+      };
+    agg.pods += 1;
+    const status = podStatuses.get(`${pod.namespace}/${pod.name}`);
+    if (status) {
+      agg.restarts += status.restarts;
     }
-    if (pod.cpuRequest) parts.push(`cpuReq=${pod.cpuRequest}`);
-    if (pod.cpuLimit) parts.push(`cpuLim=${pod.cpuLimit}`);
-    if (pod.cpuUsage) parts.push(`cpuUse=${pod.cpuUsage}`);
-    if (pod.memoryRequest) parts.push(`memReq=${pod.memoryRequest}`);
-    if (pod.memoryLimit) parts.push(`memLim=${pod.memoryLimit}`);
-    if (pod.memoryUsage) parts.push(`memUse=${pod.memoryUsage}`);
+    const cpu = CpuMillicores(pod.cpuUsage);
+    if (cpu !== null && Number.isFinite(cpu)) {
+      agg.cpuMillicores += cpu;
+      agg.hasCpu = true;
+    }
+    const memory = MemoryKiB(pod.memoryUsage);
+    if (memory !== null && Number.isFinite(memory)) {
+      agg.memoryKiB += memory;
+      agg.hasMemory = true;
+    }
+    namespaceAggs.set(pod.namespace, agg);
+  }
+  const rankedNamespaces = [...namespaceAggs.entries()]
+    .sort(
+      ([nameA, a], [nameB, b]) =>
+        b.cpuMillicores - a.cpuMillicores ||
+        b.restarts - a.restarts ||
+        nameA.localeCompare(nameB),
+    )
+    .slice(0, topN);
+  lines.push(
+    "Namespace totals (namespace, pods, restarts, cpu usage, memory usage):",
+  );
+  for (const [namespace, agg] of rankedNamespaces) {
+    const parts = [
+      `ns=${namespace}`,
+      `pods=${agg.pods}`,
+      `restarts=${agg.restarts}`,
+    ];
+    const cpu = agg.hasCpu
+      ? FormatCpuMillicores(agg.cpuMillicores)
+      : null;
+    if (cpu !== null) parts.push(`cpuUse=${cpu}`);
+    const memory = agg.hasMemory
+      ? FormatMemoryKiB(agg.memoryKiB)
+      : null;
+    if (memory !== null) parts.push(`memUse=${memory}`);
     lines.push(parts.join(" "));
   }
 
-  return lines.join("\n");
+  // Pod offenders: most restarts, then memory, then CPU; names are hidden by
+  // default and replaced by a rank label.
+  interface PodOffender {
+    pod: PodResourceMeasurement;
+    status: string | null;
+    restarts: number;
+    cpuMillicores: number | null;
+    memoryKiB: number | null;
+  }
+  const offenders: PodOffender[] = podResources.map((pod) => {
+    const status = podStatuses.get(`${pod.namespace}/${pod.name}`);
+    return {
+      pod,
+      status: status?.status ?? null,
+      restarts: status?.restarts ?? 0,
+      cpuMillicores: CpuMillicores(pod.cpuUsage),
+      memoryKiB: MemoryKiB(pod.memoryUsage),
+    };
+  });
+  offenders.sort(
+    (a, b) =>
+      b.restarts - a.restarts ||
+      (b.memoryKiB ?? -1) - (a.memoryKiB ?? -1) ||
+      (b.cpuMillicores ?? -1) - (a.cpuMillicores ?? -1),
+  );
+  lines.push(
+    "Top pods (rank, namespace, status, restarts, cpu use, memory use):",
+  );
+  offenders.slice(0, topN).forEach((offender, index) => {
+    const parts = [`pod=#${index + 1}`, `ns=${offender.pod.namespace}`];
+    if (includePodNames) {
+      parts.push(`name=${offender.pod.name}`);
+    }
+    if (offender.status) {
+      parts.push(`status=${offender.status}`);
+    }
+    parts.push(`restarts=${offender.restarts}`);
+    const cpu = FormatCpuMillicores(offender.cpuMillicores);
+    if (cpu !== null) parts.push(`cpuUse=${cpu}`);
+    const memory = FormatMemoryKiB(offender.memoryKiB);
+    if (memory !== null) parts.push(`memUse=${memory}`);
+    lines.push(parts.join(" "));
+  });
+
+  const summary = lines.join("\n");
+  if (summary.length <= maxChars) {
+    return summary;
+  }
+  const budget = Math.max(0, maxChars - SUMMARY_TRUNCATION_MARKER.length);
+  return summary.slice(0, budget) + SUMMARY_TRUNCATION_MARKER;
 }
 
 /**

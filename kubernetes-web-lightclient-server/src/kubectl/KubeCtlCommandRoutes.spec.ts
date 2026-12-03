@@ -41,10 +41,12 @@ function auditLines(): string[] {
 }
 
 const mockExecuteCommand = jest.fn();
+const mockExecuteSecretReveal = jest.fn();
 
 jest.mock("./KubeCtlExecutor", () => ({
   KubeCtlExecutorGetInstance: () => ({
     executeCommand: mockExecuteCommand,
+    executeSecretReveal: mockExecuteSecretReveal,
     executeGetRequest: jest.fn(),
   }),
   IsKubeObjectNotFoundError: (error: unknown) =>
@@ -56,9 +58,13 @@ jest.mock("@devopsplaybook.io/common-utils", () => ({
   AuthHasScope: jest.fn(async () => {}),
 }));
 
-import { AuthGetLiveUser } from "@devopsplaybook.io/common-utils";
+import {
+  AuthGetLiveUser,
+  AuthHasScope,
+} from "@devopsplaybook.io/common-utils";
 
 const authMock = AuthGetLiveUser as unknown as jest.Mock;
+const authHasScopeMock = AuthHasScope as unknown as jest.Mock;
 
 const INJECTION_PAYLOADS = [
   "pods\nid",
@@ -93,6 +99,7 @@ describe("KubeCtlCommandRoutes", () => {
       role: "admin",
     });
     mockExecuteCommand.mockResolvedValue("COMPRESSED_OUTPUT");
+    mockExecuteSecretReveal.mockResolvedValue("REVEALED_OUTPUT");
     app = buildApp();
     await app.ready();
   });
@@ -591,5 +598,126 @@ describe("KubeCtlCommandRoutes", () => {
     expect(lines[0]).toContain("reason=error");
     expect(lines[0]).not.toContain("super-secret");
     expect(lines[0]).not.toContain("COMPRESSED_OUTPUT");
+  });
+
+  describe("POST /secret-reveal", () => {
+    const REVEAL_URL = "/api/kubectl/command/secret-reveal";
+
+    test("rejects unauthenticated requests with 401", async () => {
+      authMock.mockResolvedValue(null);
+      const res = await app.inject({
+        method: "POST",
+        url: REVEAL_URL,
+        payload: { namespace: "default", name: "my-secret" },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(mockExecuteSecretReveal).not.toHaveBeenCalled();
+    });
+
+    test("rejects an invalid body with 400 before executing", async () => {
+      const res = await app.inject({
+        method: "POST",
+        url: REVEAL_URL,
+        payload: { namespace: "default" },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().field).toBe("argument");
+      expect(mockExecuteSecretReveal).not.toHaveBeenCalled();
+    });
+
+    test("returns 403 when the admin scope is denied and does not reveal", async () => {
+      authHasScopeMock.mockImplementationOnce(async (_req, res) => {
+        res.status(403).send({ error: "Access Denied", code: "FORBIDDEN" });
+        throw new Error("Access Denied");
+      });
+      const res = await app.inject({
+        method: "POST",
+        url: REVEAL_URL,
+        payload: { namespace: "default", name: "my-secret" },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toEqual({ error: "Access Denied", code: "FORBIDDEN" });
+      expect(mockExecuteSecretReveal).not.toHaveBeenCalled();
+    });
+
+    test("reveals a Secret for an admin and audits the access", async () => {
+      const res = await app.inject({
+        method: "POST",
+        url: REVEAL_URL,
+        payload: { namespace: "default", name: "my-secret" },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ result: "REVEALED_OUTPUT" });
+      expect(mockExecuteSecretReveal).toHaveBeenCalledWith(
+        "default",
+        "my-secret",
+        20000,
+      );
+      const lines = auditLines();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("kubectl.secret-reveal outcome=success");
+      expect(lines[0]).toContain("actor=alice");
+      expect(lines[0]).toContain("route=POST /api/kubectl/command/secret-reveal");
+      expect(lines[0]).toContain("object=secret");
+      expect(lines[0]).toContain("namespace=default");
+      expect(lines[0]).toContain("target=my-secret");
+      expect(lines[0]).toContain("requestId=");
+      expect(lines[0]).toContain("ip=");
+      expect(lines[0]).not.toContain("REVEALED_OUTPUT");
+    });
+
+    test("maps a queue-full failure to 429 and audits it", async () => {
+      mockExecuteSecretReveal.mockRejectedValue(
+        Object.assign(new Error("Request queue is full"), {
+          code: "REQUEST_QUEUE_FULL",
+        }),
+      );
+      const res = await app.inject({
+        method: "POST",
+        url: REVEAL_URL,
+        payload: { namespace: "default", name: "my-secret" },
+      });
+      expect(res.statusCode).toBe(429);
+      const lines = auditLines();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("kubectl.secret-reveal outcome=failure");
+      expect(lines[0]).toContain("reason=queue_full");
+    });
+
+    test("maps a missing Secret to 404", async () => {
+      mockExecuteSecretReveal.mockRejectedValue(
+        Object.assign(new Error("Command failed"), {
+          stderr: 'Error from server (NotFound): secrets "my-secret" not found',
+        }),
+      );
+      const res = await app.inject({
+        method: "POST",
+        url: REVEAL_URL,
+        payload: { namespace: "default", name: "my-secret" },
+      });
+      expect(res.statusCode).toBe(404);
+      const lines = auditLines();
+      expect(lines[0]).toContain("reason=not_found");
+    });
+
+    test("returns a sanitized 502 without leaking Secret values", async () => {
+      mockExecuteSecretReveal.mockRejectedValue(
+        new Error("kubectl failed token=super-secret"),
+      );
+      const res = await app.inject({
+        method: "POST",
+        url: REVEAL_URL,
+        payload: { namespace: "default", name: "my-secret" },
+      });
+      expect(res.statusCode).toBe(502);
+      expect(res.json()).toEqual({
+        error: "kubectl command failed",
+        requestId: expect.any(String),
+      });
+      expect(JSON.stringify(res.json())).not.toContain("super-secret");
+      const lines = auditLines();
+      expect(lines[0]).toContain("reason=error");
+      expect(lines[0]).not.toContain("super-secret");
+    });
   });
 });

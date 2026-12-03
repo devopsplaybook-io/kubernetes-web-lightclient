@@ -458,6 +458,42 @@ export interface LogsPayload {
   timestamps?: boolean;
 }
 
+export interface SecretRevealPayload {
+  namespace?: string;
+  name?: string;
+}
+
+export type SecretRevealResult =
+  | { ok: true; namespace: string; name: string }
+  | { ok: false; error: string; field: ValidationErrorField };
+
+/**
+ * Validate the payload of the admin Secret reveal route. Only a namespace and
+ * a name are accepted (no free-form argument vector); both are required and
+ * validated against the Kubernetes naming rules.
+ */
+export function BuildSecretRevealArgs(
+  payload: SecretRevealPayload | undefined | null,
+): SecretRevealResult {
+  const namespace = payload?.namespace;
+  const name = payload?.name;
+  if (typeof namespace !== "string" || !IsValidNamespace(namespace)) {
+    return {
+      ok: false,
+      error: `invalid namespace ${rejected(namespace)}`,
+      field: "namespace",
+    };
+  }
+  if (typeof name !== "string" || !IsValidObjectName(name)) {
+    return {
+      ok: false,
+      error: `invalid secret name ${rejected(name)}`,
+      field: "argument",
+    };
+  }
+  return { ok: true, namespace, name };
+}
+
 const LOGS_SINCE_REGEX = /^--since=(10m|1h|24h)$/;
 // Pod logs are capped server-side so a follow/auto-refresh poll never
 // re-sends an unbounded payload (a pod can have gigabytes of history).
