@@ -8,10 +8,10 @@
 import axios from "axios";
 import { getObjectJson } from "~~/services/ManifestService";
 import {
-  GetList,
   FetchWorkloadPods,
-  PostKubectl,
+  FilterItemsByNamespace,
 } from "~~/services/WorkloadPodsService";
+import { LoadTypeItems } from "~~/services/GlobalSearchService";
 import {
   RELATED_OWNER_MAX_DEPTH,
   RELATED_SECTION_CAP,
@@ -121,14 +121,13 @@ async function GetItems(
   namespace: string,
   allNamespaces = false,
 ): Promise<any[]> {
+  // Section matching uses the shared cached list (store-first, stale-while-
+  // revalidate) instead of a live kubectl list command per section.
+  const items = await LoadTypeItems(object);
   if (allNamespaces) {
-    const result = await PostKubectl(
-      { object, command: "get", argument: "-A" },
-      `Failed to load ${object} objects.`,
-    );
-    return result.items || [];
+    return items;
   }
-  return GetList(object, namespace);
+  return FilterItemsByNamespace(items, namespace);
 }
 
 function Cap(items: any[]): any[] {

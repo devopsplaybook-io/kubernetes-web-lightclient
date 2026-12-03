@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 
 vi.mock("axios", () => ({
@@ -233,6 +233,85 @@ describe("KubernetesObjectStore per-type loading state", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(store.loadingTypes.pod).toBe(false);
     expect(store.loadErrors.pod).toBe("Could not load pod data.");
+  });
+});
+
+describe("KubernetesObjectStore cache freshness", () => {
+  const axiosGet = axios.get as unknown as ReturnType<typeof vi.fn>;
+  const getDataUrl = ResourceService.getDataUrl as unknown as ReturnType<
+    typeof vi.fn
+  >;
+
+  beforeEach(() => {
+    getDataUrl.mockResolvedValue("http://api/resources/data/pod");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("records cachedAt and status on a fresh response", async () => {
+    axiosGet.mockResolvedValue({
+      data: {
+        data: JSON.stringify({ items: [{ metadata: { name: "pod-a" } }] }),
+        cachedAt: "2026-12-03T10:00:00Z",
+        ageMs: 1200,
+        status: "fresh",
+      },
+    });
+    const store = KubernetesObjectStore();
+
+    await store.getObjectCached("pod");
+
+    expect(store.cachedAtByType.pod).toBe("2026-12-03T10:00:00Z");
+    expect(store.statusByType.pod).toBe("fresh");
+    expect(store.dataFull.pod).toHaveLength(1);
+    expect(store.loading).toBe(false);
+  });
+
+  it("records the stale status", async () => {
+    vi.useFakeTimers();
+    axiosGet.mockResolvedValue({
+      data: {
+        data: JSON.stringify({ items: [{ metadata: { name: "pod-a" } }] }),
+        cachedAt: "2026-12-03T10:00:00Z",
+        status: "stale",
+      },
+    });
+    const store = KubernetesObjectStore();
+
+    await store.getObjectCached("pod");
+
+    expect(store.statusByType.pod).toBe("stale");
+    expect(store.cachedAtByType.pod).toBe("2026-12-03T10:00:00Z");
+  });
+
+  it("empties the list on an expired response without a payload and retries", async () => {
+    vi.useFakeTimers();
+    axiosGet.mockResolvedValue({
+      data: {
+        cachedAt: "2026-12-03T10:00:00Z",
+        ageMs: 3600001,
+        status: "expired",
+      },
+    });
+    const store = KubernetesObjectStore();
+    store.lastCall.type = "pod";
+
+    await store.getObjectCached("pod");
+
+    expect(store.dataFull.pod).toEqual([]);
+    expect(store.data.pod).toEqual([]);
+    expect(store.statusByType.pod).toBe("expired");
+    expect(store.cachedAtByType.pod).toBe("2026-12-03T10:00:00Z");
+    expect(store.loading).toBe(false);
+    expect(store.hasEverLoaded).toBe(true);
+    expect(store.loadErrors.pod).toBeUndefined();
+
+    // The bounded retry fires after the 2s delay.
+    axiosGet.mockClear();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(axiosGet).toHaveBeenCalledTimes(1);
   });
 });
 

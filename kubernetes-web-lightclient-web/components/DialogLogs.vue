@@ -51,7 +51,7 @@
             <select
               v-if="merged ? containers.length > 0 : containers.length > 1"
               v-model="selectedContainer"
-              @change="fetchLogs"
+              @change="fetchLogs()"
             >
               <option v-if="merged" value="">Default container</option>
               <option
@@ -220,12 +220,19 @@ import {
   FilterLogLines,
   HighlightLogLine,
 } from "~~/services/LogFilter";
+import {
+  AppendIncrementalLog,
+  CapLogLines,
+  FollowIntervalMs,
+  LastLogTimestamp,
+  MAX_RENDERED_LOG_LINES,
+  StripLogTimestamps,
+} from "~~/services/LogIncremental";
 import axios from "axios";
 import Config from "~~/services/Config.ts";
 import { debounce } from "lodash";
 
 const AUTO_REFRESH_INTERVAL_MS = 10000;
-const FOLLOW_INTERVAL_MS = 4000;
 const BUSY_RETRY_DELAY_MS = 1000;
 const MERGED_LOG_CONCURRENCY = 3;
 
@@ -272,6 +279,10 @@ export default {
   data() {
     return {
       text: "",
+      // Raw timestamped log kept as the --since-time cursor source. Merged
+      // mode keeps one buffer per pod.
+      rawText: "",
+      rawByPod: {},
       wrapText: PreferencesService.getStoredBoolean(
         PreferencesService.LOG_WRAP_KEY,
         false,
@@ -561,6 +572,9 @@ export default {
       }
       await this.applyMergedDetails();
       await this.fetchLogs();
+      if (this.follow) {
+        this.scheduleFollowTick();
+      }
     },
     onAutoRefreshChange() {
       if (this.autoRefresh) {
@@ -585,19 +599,38 @@ export default {
       if (this.follow) {
         this.autoRefresh = false;
         this.stopAutoRefresh();
-        this.fetchLogs(true);
-        this.followTimer = setInterval(
-          () => this.fetchLogs(true),
-          FOLLOW_INTERVAL_MS,
-        );
+        this.fetchLogs(true, true);
+        this.scheduleFollowTick();
       } else {
         this.stopFollow();
       }
     },
     stopFollow() {
       if (this.followTimer) {
-        clearInterval(this.followTimer);
+        clearTimeout(this.followTimer);
         this.followTimer = null;
+      }
+    },
+    // Recursive timeout: the interval adapts to how many pods are queried and
+    // never stacks ticks behind a slow response.
+    scheduleFollowTick() {
+      this.stopFollow();
+      if (!this.follow) {
+        return;
+      }
+      const podCount = this.merged ? this.selectedPods.length : 1;
+      this.followTimer = setTimeout(
+        () => this.followTick(),
+        FollowIntervalMs(podCount),
+      );
+    },
+    async followTick() {
+      if (!this.follow) {
+        return;
+      }
+      await this.fetchLogs(true, true);
+      if (this.follow) {
+        this.scheduleFollowTick();
       }
     },
     async copyLogs() {
@@ -681,13 +714,13 @@ export default {
       }
       return containers[0] || "";
     },
-    async fetchLogs(silent = false) {
+    async fetchLogs(silent = false, incremental = false) {
       if (this.merged) {
-        return this.fetchMergedLogs(silent);
+        return this.fetchMergedLogs(silent, incremental);
       }
-      return this.fetchSingleLogs(silent);
+      return this.fetchSingleLogs(silent, incremental);
     },
-    async fetchSingleLogs(silent = false) {
+    async fetchSingleLogs(silent = false, incremental = false) {
       // Skip this tick when a fetch is already pending: slow responses must
       // not stack up behind the Follow/Auto-refresh intervals.
       if (this.fetchInFlight) {
@@ -698,12 +731,16 @@ export default {
       }
       this.fetchInFlight = true;
       try {
+        const sinceTime = incremental ? LastLogTimestamp(this.rawText) : null;
         const payload = {
           namespace: this.namespace,
           pod: this.podname,
           container: this.selectedContainer,
-          argument: this.LogArgument(this.showPreviousLog),
-          timestamps: this.showTimestamps,
+          argument: sinceTime ? "" : this.LogArgument(this.showPreviousLog),
+          // The raw stream is always timestamped: the timestamp is the
+          // --since-time cursor and the display toggle only hides it.
+          timestamps: true,
+          ...(sinceTime ? { sinceTime } : {}),
         };
         const logsElement = this.$refs.logsText;
         const previousScrollTop = logsElement ? logsElement.scrollTop : 0;
@@ -718,11 +755,18 @@ export default {
         }
         await this.postLogs(payload)
           .then(async (res) => {
-            const newText = await UtilsDecompressData(res.data.result);
-            if (silent && newText === this.text) {
-              return;
+            const chunk = await UtilsDecompressData(res.data.result);
+            if (silent && sinceTime) {
+              this.rawText = AppendIncrementalLog(this.rawText, chunk);
+            } else {
+              // A fresh load (or one without a cursor yet) replaces the raw
+              // buffer with a bounded full read.
+              this.rawText = chunk;
             }
-            this.text = newText;
+            this.rawText = CapLogLines(this.rawText, MAX_RENDERED_LOG_LINES);
+            this.text = this.showTimestamps
+              ? this.rawText
+              : StripLogTimestamps(this.rawText);
             if (silent) {
               await this.restoreScroll(previousScrollTop, wasAtBottom);
             }
@@ -737,7 +781,7 @@ export default {
         this.fetchInFlight = false;
       }
     },
-    async fetchMergedLogs(silent = false) {
+    async fetchMergedLogs(silent = false, incremental = false) {
       if (this.fetchInFlight) {
         return;
       }
@@ -748,6 +792,7 @@ export default {
       );
       if (pods.length === 0) {
         this.text = "";
+        this.rawByPod = {};
         return;
       }
       this.fetchInFlight = true;
@@ -762,8 +807,11 @@ export default {
           : true;
         if (!silent) {
           this.text = "Loading logs...";
+          // A fresh (non-follow) load restarts the per-pod buffers so a
+          // time/container/previous change never mixes stale streams.
+          this.rawByPod = {};
         }
-        const results = {};
+        const buffers = this.rawByPod;
         const failures = [];
         let nextIndex = 0;
         const workers = Array.from(
@@ -781,18 +829,27 @@ export default {
               const container = this.containerForPod(pod);
               const previous =
                 this.showPreviousLog && PodRestartCount(pod) > 0;
+              const sinceTime = incremental
+                ? LastLogTimestamp(buffers[podName] || "")
+                : null;
               try {
                 const response = await this.postLogs({
                   namespace: this.namespace,
                   pod: podName,
                   container,
-                  argument: this.LogArgument(previous),
+                  argument: sinceTime ? "" : this.LogArgument(previous),
                   // The merge needs timestamps on every line; the display
                   // toggle only decides whether they are kept.
                   timestamps: true,
+                  ...(sinceTime ? { sinceTime } : {}),
                 });
-                results[podName] = await UtilsDecompressData(
-                  response.data.result,
+                const chunk = await UtilsDecompressData(response.data.result);
+                const nextText = sinceTime
+                  ? AppendIncrementalLog(buffers[podName] || "", chunk)
+                  : chunk;
+                buffers[podName] = CapLogLines(
+                  nextText,
+                  MAX_RENDERED_LOG_LINES,
                 );
               } catch (error) {
                 if (this.addWaitingFromResponse(podName, error)) {
@@ -814,14 +871,15 @@ export default {
         );
         await Promise.all(workers);
         const merged = MergeLogStreams(
-          Object.entries(results).map(([pod, text]) => ({ pod, text })),
+          Object.entries(buffers).map(([pod, text]) => ({ pod, text })),
           this.showTimestamps,
         );
+        const mergedText = CapLogLines(merged.text, MAX_RENDERED_LOG_LINES);
         this.partialErrors = failures;
-        if (silent && merged.text === this.text) {
+        if (silent && mergedText === this.text) {
           return;
         }
-        this.text = merged.text;
+        this.text = mergedText;
         if (silent) {
           await this.restoreScroll(previousScrollTop, wasAtBottom);
         }

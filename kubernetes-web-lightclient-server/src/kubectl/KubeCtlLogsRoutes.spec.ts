@@ -196,6 +196,46 @@ describe("KubeCtlLogsRoutes", () => {
     );
   });
 
+  test("executes an incremental sinceTime request with the exact argv", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/kubectl/logs/",
+      payload: {
+        namespace: "default",
+        pod: "my-pod",
+        container: "my-container",
+        sinceTime: "2026-12-03T13:42:33.123Z",
+      },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toEqual({ result: "COMPRESSED_LOGS" });
+    expect(mockExecuteCommand).toHaveBeenCalledWith(
+      [
+        "logs",
+        "-n",
+        "default",
+        "my-pod",
+        "-c",
+        "my-container",
+        "--since-time=2026-12-03T13:42:33.123Z",
+        "--tail=1000",
+        "--timestamps",
+      ],
+      20000,
+    );
+  });
+
+  test("rejects an invalid sinceTime with 400 and field sinceTime", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/kubectl/logs/",
+      payload: { namespace: "default", pod: "my-pod", sinceTime: "yesterday" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().field).toBe("sinceTime");
+    expect(mockExecuteCommand).not.toHaveBeenCalled();
+  });
+
   test("returns 429 when the request queue is full", async () => {
     mockExecuteCommand.mockRejectedValue(
       Object.assign(new Error("Request queue is full"), {

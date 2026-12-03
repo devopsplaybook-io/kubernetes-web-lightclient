@@ -13,6 +13,7 @@ import {
   ResolveWorkloadPods,
   type WorkloadKind,
 } from "~~/services/WorkloadPods";
+import { LoadTypeItems } from "~~/services/GlobalSearchService";
 
 function WorkloadError(error: unknown, fallback: string): Error {
   if (axios.isAxiosError(error)) {
@@ -53,12 +54,29 @@ export async function PostKubectl(
   }
 }
 
-export async function GetList(object: string, namespace: string): Promise<any[]> {
-  const result = await PostKubectl(
-    { object, command: "get", namespace },
-    `Failed to load ${object} objects.`,
+/** Client-side namespace scoping for a cached cross-namespace list. */
+export function FilterItemsByNamespace(
+  items: any[],
+  namespace: string,
+): any[] {
+  if (!namespace) {
+    return items || [];
+  }
+  return (items || []).filter(
+    (item) => item?.metadata?.namespace === namespace,
   );
-  return result.items || [];
+}
+
+/**
+ * List objects from the shared cached resource endpoint (store-first), scoped
+ * to a namespace when one is given. Only the single-object reads below use the
+ * command API.
+ */
+export async function GetList(
+  object: string,
+  namespace: string,
+): Promise<any[]> {
+  return FilterItemsByNamespace(await LoadTypeItems(object), namespace);
 }
 
 export interface FetchWorkloadPodsResult {
@@ -74,29 +92,26 @@ export async function FetchWorkloadPods(input: {
   namespace: string;
 }): Promise<FetchWorkloadPodsResult> {
   const { kind, name, namespace } = input;
+  // Only the single workload manifest goes through the command API; the pod
+  // (and fallback ReplicaSet/Job) listings come from the shared cached list.
   const workload = await PostKubectl(
     { object: kind, command: "get", namespace, argument: name },
     `Failed to load the ${kind}.`,
   );
   const selector = BuildPodSelector(workload);
+  const pods = await LoadTypeItems("pod");
 
-  let pods: any[];
   let replicasets: any[] = [];
   let jobs: any[] = [];
+  let forceOwner = false;
   if (selector) {
-    const selected = await PostKubectl(
-      { object: "pod", command: "get", namespace, selector },
-      "Failed to load the workload pods.",
-    );
-    pods = selected.items || [];
-    if (pods.length === 0 && kind === "deployment") {
-      replicasets = await GetList("replicaset", namespace);
+    const initial = ResolveWorkloadPods({ kind, workload, pods });
+    if (initial.pods.length === 0 && kind === "deployment") {
+      replicasets = await LoadTypeItems("replicaset");
+      forceOwner = replicasets.length > 0;
     }
-  } else {
-    pods = await GetList("pod", namespace);
-    if (kind === "cronjob") {
-      jobs = await GetList("job", namespace);
-    }
+  } else if (kind === "cronjob") {
+    jobs = await LoadTypeItems("job");
   }
 
   const resolved = ResolveWorkloadPods({
@@ -105,7 +120,7 @@ export async function FetchWorkloadPods(input: {
     pods,
     replicasets,
     jobs,
-    forceOwner: pods.length === 0 && replicasets.length > 0,
+    forceOwner,
   });
   return { workload, pods: resolved.pods, strategy: resolved.strategy, selector };
 }

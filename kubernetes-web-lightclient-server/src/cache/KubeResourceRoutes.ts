@@ -12,6 +12,9 @@ const logger = OTelLogger().createModuleLogger("KubeResourceRoutes");
 
 export class KubeResourceRoutes {
   private cache: KubeCache;
+  // Per-type background refreshes currently in flight, so a hot route or many
+  // concurrent clients cannot pile up duplicate kubectl executions.
+  private refreshing = new Set<string>();
 
   constructor(cache: KubeCache) {
     this.cache = cache;
@@ -52,7 +55,7 @@ export class KubeResourceRoutes {
         return;
       }
 
-      logger.info(
+      logger.debug(
         `Resource data requested: ${type}${force ? " (forced)" : ""}`,
       );
 
@@ -65,42 +68,49 @@ export class KubeResourceRoutes {
       const cachedEntry = await this.cache.get(type);
 
       if (cachedEntry) {
+        const ageMs = this.cache.getEntryAgeMs(cachedEntry);
+
+        // Past the maximum served age the data is no longer usable: answer
+        // `expired` with no payload and refresh in the background so the next
+        // request can serve fresh data instead of arbitrarily old rows.
+        if (ageMs === null || this.cache.isEntryExpired(cachedEntry)) {
+          logger.debug(`Cache expired for ${type}, refreshing in background`);
+          this.triggerBackgroundRefresh(type);
+          return res.status(200).send({
+            cachedAt: cachedEntry.cachedAt,
+            ...(ageMs !== null ? { ageMs } : {}),
+            status: "expired",
+          });
+        }
+
         const stale = this.cache.isStaleEntry(cachedEntry);
 
         if (stale) {
           // Return stale data immediately, trigger background refresh
-          logger.info(
+          logger.debug(
             `Cache stale for ${type}, returning cached data + background refresh`,
           );
-
-          // Fire-and-forget background refresh
-          this.refreshInBackground(type).catch((error) => {
-            const normalized = NormalizeError(error);
-            logger.error(
-              `Background refresh failed for ${type}: ${
-                normalized.stack ?? normalized.message
-              }`,
-            );
-          });
-
+          this.triggerBackgroundRefresh(type);
           return res.status(200).send({
             data: cachedEntry.data,
             cachedAt: cachedEntry.cachedAt,
+            ageMs,
             status: "stale",
           });
         }
 
         // Cache is fresh
-        logger.info(`Cache fresh for ${type}, returning cached data`);
+        logger.debug(`Cache fresh for ${type}, returning cached data`);
         return res.status(200).send({
           data: cachedEntry.data,
           cachedAt: cachedEntry.cachedAt,
+          ageMs,
           status: "fresh",
         });
       }
 
       // No cache - execute request and wait
-      logger.info(`No cache for ${type}, executing request`);
+      logger.debug(`No cache for ${type}, executing request`);
       try {
         const executor = KubeCtlExecutorGetInstance();
         const result = await executor.executeGetRequest(type);
@@ -111,6 +121,7 @@ export class KubeResourceRoutes {
         return res.status(200).send({
           data: result,
           cachedAt: new Date().toISOString(),
+          ageMs: 0,
           status: "fresh",
         });
       } catch (error) {
@@ -134,12 +145,26 @@ export class KubeResourceRoutes {
     });
   }
 
+  /**
+   * Start a background refresh unless one for this type is already running.
+   * Fire-and-forget: the caller answers from the cache immediately.
+   */
+  private triggerBackgroundRefresh(type: string): void {
+    if (this.refreshing.has(type)) {
+      return;
+    }
+    this.refreshing.add(type);
+    this.refreshInBackground(type).finally(() => {
+      this.refreshing.delete(type);
+    });
+  }
+
   private async refreshInBackground(type: string): Promise<void> {
     try {
       const executor = KubeCtlExecutorGetInstance();
       const result = await executor.executeGetRequest(type);
       await this.cache.set(type, result);
-      logger.info(`Background refresh completed for ${type}`);
+      logger.debug(`Background refresh completed for ${type}`);
     } catch (error) {
       const normalized = NormalizeError(error);
       logger.warn(

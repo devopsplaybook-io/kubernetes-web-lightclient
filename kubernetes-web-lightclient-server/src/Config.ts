@@ -83,6 +83,9 @@ export class Config extends ConfigBase {
   public STATS_RETENTION = 60 * 60 * 24;
   public POD_RESOURCES_FETCH_FREQUENCY = 30 * 60;
   public CACHE_TTL = 30000;
+  // Maximum age, in milliseconds, a cached listing is still served (as
+  // `stale` while revalidating). Older entries answer `expired` with no data.
+  public CACHE_MAX_AGE = 3600000;
   public REQUEST_QUEUE_CONCURRENCY = 2;
   public REQUEST_TIMEOUT = 20000;
   public REQUEST_QUEUE_MAX_LENGTH = 20;
@@ -144,6 +147,7 @@ export class Config extends ConfigBase {
     this.addConfigField({ field: "STATS_RETENTION" });
     this.addConfigField({ field: "POD_RESOURCES_FETCH_FREQUENCY" });
     this.addConfigField({ field: "CACHE_TTL" });
+    this.addConfigField({ field: "CACHE_MAX_AGE" });
     this.addConfigField({ field: "REQUEST_QUEUE_CONCURRENCY" });
     this.addConfigField({ field: "REQUEST_TIMEOUT" });
     this.addConfigField({ field: "REQUEST_QUEUE_MAX_LENGTH" });

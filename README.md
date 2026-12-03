@@ -85,7 +85,8 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | STATS_FETCH_FREQUENCY                                   | Frequency (in seconds) to fetch stats from Kubernetes                                                                 | 60            | Config file or environment variable |
 | STATS_RETENTION                                         | Retention period (in seconds) for stats                                                                               | 86400 (1 day) | Config file or environment variable |
 | POD_RESOURCES_FETCH_FREQUENCY                           | Frequency (in seconds) to refresh pod requests/limits                                                                 | 1800          | Config file or environment variable |
-| CACHE_TTL                                               | Time (in milliseconds) a cached resource listing stays fresh                                                          | 30000         | Config file or environment variable |
+| CACHE_TTL                                               | Freshness window (in milliseconds) for a cached resource listing; older entries are still served while a background refresh runs | 30000         | Config file or environment variable |
+| CACHE_MAX_AGE                                           | Maximum age (in milliseconds) a cached listing is served before the route answers `status:"expired"` (no data) and refreshes   | 3600000       | Config file or environment variable |
 | REQUEST_QUEUE_CONCURRENCY                               | Maximum number of concurrent Kubernetes requests                                                                      | 2             | Config file or environment variable |
 | REQUEST_QUEUE_MAX_LENGTH                                | Maximum number of Kubernetes requests waiting in the queue; further requests get `429`                                 | 20            | Config file or environment variable |
 | REQUEST_TIMEOUT                                         | Timeout (in milliseconds) for a Kubernetes request, counted from the moment it is queued                              | 20000         | Config file or environment variable |
@@ -132,7 +133,7 @@ Cross-device login with a code follows the standard in [`common-utils/docs/login
 The example deployment mounts a 1 GiB PersistentVolumeClaim at `DATA_DIR` (`/data`). The volume holds:
 
 - `database.db` for SQLite deployments (with Postgres the data lives in the external database): users, password and API-token hashes, and session metadata;
-- `cache/<type>.json`: gzip+base64 snapshots of the last resource listing per object type. `CACHE_TTL` (default 30 s) only bounds how long a snapshot is served — the files themselves persist;
+- `cache/<type>.json`: gzip+base64 snapshots of the last resource listing per object type. `CACHE_TTL` (default 30 s) is the freshness window — older snapshots are served while revalidating, but never past `CACHE_MAX_AGE` (default 1 h); the files themselves persist;
 - `pod-usage-stats.json`, `available-resources.json` and `llm-recommendation.json`: cached statistics, scanned resource types and LLM recommendations;
 - legacy per-user `user-selections-<userId>.json` files, imported into the database at startup and left in place.
 
@@ -256,7 +257,7 @@ A `get` with a `selector` is only accepted for `object: "pod"` with a `namespace
 
 ### `POST /api/kubectl/logs`
 
-Payload schema: `namespace` (required), `pod` (required), `container` (optional), `argument` (optional string of `--previous` and/or `--since=10m|1h|24h`), `timestamps` (optional boolean, default `true`). Requires the `k8s:read` scope. Log output is bounded: the server always requests the last 5,000 lines (`--tail=5000`).
+Payload schema: `namespace` (required), `pod` (required), `container` (optional), `argument` (optional string of `--previous` and/or `--since=10m|1h|24h`), `sinceTime` (optional RFC 3339 timestamp), `timestamps` (optional boolean, default `true`). Requires the `k8s:read` scope. Log output is bounded: an initial load requests the last 5,000 lines (`--tail=5000`); when `sinceTime` is present the server reads only the lines after that cursor with `--since-time=<value> --tail=1000` and forces `--timestamps` so the client can keep following incrementally. `sinceTime` and a `--since=` token in `argument` are mutually exclusive (`400`).
 
 When a container of the pod cannot start yet (for example `ImagePullBackOff`, `ErrImagePull`, `CreateContainerConfigError` or `CrashLoopBackOff`), the route answers `409` with `{"error":"Container is waiting: <reason>","reason":"<reason>","container":"<container>","requestId":"..."}` instead of a generic failure. The log dialog explains the reason, shows the pod conditions and warning events, and offers a retry and the previous logs.
 
@@ -268,7 +269,7 @@ Payload schema: `namespace` (required) and `name` (required, the Secret name). T
 
 `GET /api/resources/selections` returns the user's selected resource types and list preferences. `PUT /api/resources/selections` updates them: `selectedIds` and `listPreferences` are independent, and a field omitted from the body keeps its stored value. `POST /api/resources/selections` is an alias of `PUT`. A body without either field (including no body at all) returns `400`. All three routes require the `k8s:read` scope.
 
-`GET /api/resources/data/<type>?force=true` invalidates the cache for that type before listing. Forcing a cache bypass is admin-only: a caller without the `admin` role or `admin` scope receives `403` and the cache is left untouched. Requests without `force` keep serving from the cache (`CACHE_TTL`) to any `k8s:read` caller.
+`GET /api/resources/data/<type>?force=true` invalidates the cache for that type before listing. Forcing a cache bypass is admin-only: a caller without the `admin` role or `admin` scope receives `403` and the cache is left untouched. Requests without `force` keep serving from the cache to any `k8s:read` caller: each `200` response is `{ data, cachedAt, ageMs, status }`, where `status` is `fresh` (inside `CACHE_TTL`), `stale` (served while a background refresh runs) or `expired` (older than `CACHE_MAX_AGE`: no `data` is returned and a refresh is triggered).
 
 ### Error responses
 

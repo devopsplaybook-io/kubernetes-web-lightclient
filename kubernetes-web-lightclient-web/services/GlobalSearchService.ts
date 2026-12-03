@@ -83,11 +83,24 @@ export function StoreItemsFor(typeId: string): any[] | null {
 async function FetchTypeItems(typeId: string): Promise<any[]> {
   const url = await ResourceService.getDataUrl(typeId);
   const response = await axios.get(url, await AuthService.getAuthHeader());
-  const parsed = JSON.parse(await UtilsDecompressData(response.data.data));
+  const { data, status } = response.data ?? {};
+  // The server withholds data once it is older than CACHE_MAX_AGE. Treat it as
+  // a transient failure so list sections report "too old" instead of a false
+  // "none", and so the empty result is never memoized.
+  if (status === "expired" || !data) {
+    throw new SearchLoadError(
+      "Resource data is too old; retrying shortly.",
+      false,
+    );
+  }
+  const parsed = JSON.parse(await UtilsDecompressData(data));
   return Array.isArray(parsed?.items) ? parsed.items : [];
 }
 
 function ToSearchLoadError(error: unknown): SearchLoadError {
+  if (error instanceof SearchLoadError) {
+    return error;
+  }
   if (axios.isAxiosError(error)) {
     const status = error.response?.status;
     if (status === 429) {
