@@ -35,13 +35,13 @@ function RedactSecretObject(value: unknown): void {
 }
 
 /**
- * Removes Secret payloads from a `kubectl get -o json` list before it is
- * cached at rest. Names, namespaces, labels and types are kept so the list
+ * Removes Secret payloads from a `kubectl get -o json` result (a single
+ * object or a list). Names, namespaces, labels and types are kept so the list
  * view still works; `data`, `stringData` and the last-applied configuration
  * annotation are dropped. Invalid JSON throws instead of returning the raw
  * payload, so an unexpected shape can never be written unredacted.
  */
-export function RedactSecretList(stdout: string): string {
+export function RedactSecretPayloads(stdout: string): string {
   const parsed: unknown = JSON.parse(stdout);
   if (!parsed || typeof parsed !== "object") {
     throw new Error("Secret list payload is not a JSON object");
@@ -54,6 +54,27 @@ export function RedactSecretList(stdout: string): string {
     }
   }
   return JSON.stringify(parsed);
+}
+
+/**
+ * True when the argument vector reads Secrets with JSON output. kubectl
+ * accepts both `secret` and `secrets`, so the check covers both; the
+ * `-o json` guard leaves text output (`noJson:true`) alone because it carries
+ * no payload.
+ */
+export function ShouldRedactSecretGet(args: string[]): boolean {
+  if (args.length < 2 || args[0] !== "get") {
+    return false;
+  }
+  if (args[1] !== "secret" && args[1] !== "secrets") {
+    return false;
+  }
+  for (let i = 2; i < args.length - 1; i++) {
+    if (args[i] === "-o" && args[i + 1] === "json") {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -122,18 +143,40 @@ export class KubeCtlExecutor {
     const isSecretList = objectType === "secret" || objectType === "secrets";
     return this.enqueue(args, timeout, `get:${objectType}`)
       .then((stdout) =>
-        isSecretList ? RedactSecretList(stdout) : stdout,
+        isSecretList ? RedactSecretPayloads(stdout) : stdout,
       )
       .then(CompressOutput);
   }
 
   /**
    * Execute a kubectl command from an argument vector. Read-only commands
-   * are deduplicated by their argument vector.
+   * are deduplicated by their argument vector. Secret `get -o json` output is
+   * redacted here so the generic command API cannot bypass the cache
+   * redaction; raw Secret values are only available through
+   * executeSecretReveal.
    * Returns base64-encoded gzip-compressed output.
    */
   public executeCommand(args: string[], timeout?: number): Promise<string> {
-    return this.enqueue(args, timeout, DedupKeyFor(args)).then(CompressOutput);
+    return this.enqueue(args, timeout, DedupKeyFor(args))
+      .then((stdout) =>
+        ShouldRedactSecretGet(args) ? RedactSecretPayloads(stdout) : stdout,
+      )
+      .then(CompressOutput);
+  }
+
+  /**
+   * Read a single Secret with its values. This is the only unredacted Secret
+   * path: it is called exclusively by the admin-gated, audited reveal route
+   * and never accepts a caller-provided argument vector. Returns base64-
+   * encoded gzip-compressed JSON.
+   */
+  public executeSecretReveal(
+    namespace: string,
+    name: string,
+    timeout?: number,
+  ): Promise<string> {
+    const args = ["get", "secret", name, "-n", namespace, "-o", "json"];
+    return this.enqueue(args, timeout, null).then(CompressOutput);
   }
 
   /**

@@ -42,9 +42,10 @@ jest.mock("@devopsplaybook.io/common-utils", () => ({
   AuthHasScope: jest.fn(async () => {}),
 }));
 
-import { AuthGetLiveUser } from "@devopsplaybook.io/common-utils";
+import { AuthGetLiveUser, AuthHasScope } from "@devopsplaybook.io/common-utils";
 
 const authMock = AuthGetLiveUser as unknown as jest.Mock;
+const authHasScopeMock = AuthHasScope as unknown as jest.Mock;
 
 const INJECTION_PAYLOADS = [
   "pods\nid",
@@ -212,5 +213,38 @@ describe("KubeResourceRoutes", () => {
     expect(res.json().data).toBe("COMPRESSED_DATA");
     expect(res.json().status).toBe("fresh");
     expect(mockExecuteGetRequest).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejects force=true for a non-admin and leaves the cache untouched", async () => {
+    await cache.set("pod", "OLD_DATA");
+    const clearSpy = jest.spyOn(cache, "clear");
+    authHasScopeMock
+      // k8s:read passes, the admin guard denies
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async (_req, res) => {
+        res.status(403).send({ error: "Access Denied", code: "FORBIDDEN" });
+        throw new Error("Access Denied");
+      });
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod?force=true",
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: "Access Denied", code: "FORBIDDEN" });
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(mockExecuteGetRequest).not.toHaveBeenCalled();
+    const entry = await cache.get("pod");
+    expect(entry?.data).toBe("OLD_DATA");
+  });
+
+  test("serves normal reads without force for a k8s:read user", async () => {
+    authHasScopeMock.mockResolvedValueOnce(undefined);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toBe("COMPRESSED_DATA");
   });
 });

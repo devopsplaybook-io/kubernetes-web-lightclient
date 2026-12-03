@@ -3,7 +3,7 @@ import { StandardTracerFastifyRegisterHooks } from "@devopsplaybook.io/otel-util
 import Fastify from "fastify";
 import { watchFile } from "fs-extra";
 import * as path from "path";
-import { Config } from "./Config";
+import { Config, ParseTrustProxySetting } from "./Config";
 import { APP_SCOPES } from "./auth/Authorization";
 import { CreateAuthAuditHandler } from "./auth/AuthAuditLogger";
 import { ValidateJwtKey } from "./auth/JwtKeyValidation";
@@ -120,6 +120,9 @@ Promise.resolve().then(async () => {
     // Fastify request logging is disabled: application logs and telemetry are
     // carried by the OTel pipeline configured above.
     logger: false,
+    // Behind an ingress the socket peer is the proxy; trust it (as configured)
+    // so rate limiting and audit see the real client IP. Defaults to false.
+    trustProxy: ParseTrustProxySetting(config.TRUST_PROXY),
   });
   FastifyErrorHandlerRegister(fastify);
 

@@ -32,6 +32,12 @@ vi.mock("~/services/Utils", () => ({
   UtilsDecompressData: vi.fn(async (value: string) => value),
 }));
 
+const mockCurrentUser = vi.hoisted(() => ({ hasAdminScope: false }));
+
+vi.mock("~~/stores/CurrentUserStore", () => ({
+  CurrentUserStore: () => mockCurrentUser,
+}));
+
 import { KubernetesObjectStore } from "~~/stores/KubernetesObjectStore";
 import { ResourceService } from "~~/services/ResourceService";
 import axios from "axios";
@@ -56,6 +62,7 @@ function makePods() {
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
+  mockCurrentUser.hasAdminScope = false;
 });
 
 describe("KubernetesObjectStore.applyFilter", () => {
@@ -226,5 +233,40 @@ describe("KubernetesObjectStore per-type loading state", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(store.loadingTypes.pod).toBe(false);
     expect(store.loadErrors.pod).toBe("Could not load pod data.");
+  });
+});
+
+describe("KubernetesObjectStore forced cache refresh", () => {
+  const axiosGet = axios.get as unknown as ReturnType<typeof vi.fn>;
+  const getDataUrl = ResourceService.getDataUrl as unknown as ReturnType<
+    typeof vi.fn
+  >;
+
+  function cachedResponse() {
+    return { data: { data: JSON.stringify({ items: [] }), status: "fresh" } };
+  }
+
+  beforeEach(() => {
+    axiosGet.mockResolvedValue(cachedResponse());
+    getDataUrl.mockResolvedValue("http://api/resources/data/pod");
+  });
+
+  it("requests a forced URL after a refresh for an admin", async () => {
+    mockCurrentUser.hasAdminScope = true;
+    const store = KubernetesObjectStore();
+
+    await store.invalidateAndRefresh("pod");
+
+    expect(getDataUrl).toHaveBeenCalledWith("pod", true);
+  });
+
+  it("omits force for a non-admin and still reloads", async () => {
+    mockCurrentUser.hasAdminScope = false;
+    const store = KubernetesObjectStore();
+
+    await store.invalidateAndRefresh("pod");
+
+    expect(getDataUrl).toHaveBeenCalledWith("pod", false);
+    expect(getDataUrl).toHaveBeenCalledTimes(1);
   });
 });

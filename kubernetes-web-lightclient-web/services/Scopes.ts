@@ -35,7 +35,7 @@ export const SCOPE_DEFINITIONS: ScopeDefinition[] = [
     id: "admin",
     label: "Admin actions",
     description:
-      "Delete objects, refresh CRDs, regenerate the recommendation and other admin-only actions.",
+      "Delete objects, force list cache refreshes, reveal Secret values, refresh CRDs, regenerate the recommendation and other admin-only actions.",
   },
 ];
 

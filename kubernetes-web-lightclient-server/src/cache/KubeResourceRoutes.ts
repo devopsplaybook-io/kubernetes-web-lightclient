@@ -1,6 +1,6 @@
 import { FastifyInstance, RequestGenericInterface } from "fastify";
 import { AuthGetLiveUser } from "@devopsplaybook.io/common-utils";
-import { RequireScope } from "../auth/Authorization";
+import { RequireAdmin, RequireScope } from "../auth/Authorization";
 import { NormalizeError } from "../ErrorHandling";
 import { OTelLogger } from "../OTelContext";
 import { KubeCache } from "./KubeCache";
@@ -42,6 +42,14 @@ export class KubeResourceRoutes {
       const force = req.query.force === "true";
       if (!IsAllowedResourceType(type)) {
         return res.status(400).send({ error: "Invalid resource type" });
+      }
+
+      // Forcing a fresh fetch clears the shared cache and runs a synchronous
+      // kubectl get, so it is an admin-only action (like POST
+      // /api/resources/refresh); a reader could otherwise loop it to saturate
+      // the request queue. Normal cached reads stay available to k8s:read.
+      if (force && !(await RequireAdmin(req, res))) {
+        return;
       }
 
       logger.info(
