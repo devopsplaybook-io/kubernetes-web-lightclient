@@ -70,6 +70,9 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
       // loading/error state instead of the global list flags
       loadingTypes: {} as { [key: string]: boolean },
       loadErrors: {} as { [key: string]: string },
+      // Freshness metadata of the last cached response, per type
+      cachedAtByType: {} as { [key: string]: string },
+      statusByType: {} as { [key: string]: string },
       _pendingCacheRequests: {} as { [key: string]: boolean },
       _staleRetryCounts: {} as { [key: string]: number },
     };
@@ -345,7 +348,34 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
           url,
           await AuthService.getAuthHeader(),
         );
-        const { data, status } = response.data;
+        const { data, cachedAt, status } = response.data;
+        if (cachedAt) {
+          this.cachedAtByType[type] = cachedAt;
+        }
+        this.statusByType[type] = status;
+
+        // An entry past the server's maximum served age carries no data; show
+        // an empty list and retry with the bounded budget while the background
+        // refresh catches up instead of decompressing a missing payload.
+        if (status === "expired") {
+          this.dataFull[type] = [];
+          this.applyFilter(type);
+          this.hasEverLoaded = true;
+          this.permissionError = null;
+          delete this.loadErrors[type];
+          this.loading = false;
+          const attempts = this._staleRetryCounts[type] ?? 0;
+          if (attempts < STALE_RETRY_MAX_ATTEMPTS) {
+            this._staleRetryCounts[type] = attempts + 1;
+            setTimeout(() => {
+              if (this.lastCall.type === type) {
+                this.getObjectCached(type);
+              }
+            }, STALE_RETRY_DELAY_MS);
+          }
+          return;
+        }
+
         const items: any[] = [];
         const parsed = JSON.parse(await UtilsDecompressData(data));
         for (const item of parsed.items || []) {

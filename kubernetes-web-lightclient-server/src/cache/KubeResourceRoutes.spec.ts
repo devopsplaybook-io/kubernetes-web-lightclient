@@ -26,6 +26,7 @@ import { OTelLogger } from "../OTelContext";
 
 const mockLogger = OTelLogger().createModuleLogger("test") as unknown as {
   error: jest.Mock;
+  warn: jest.Mock;
 };
 
 const mockExecuteGetRequest = jest.fn();
@@ -246,5 +247,128 @@ describe("KubeResourceRoutes", () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().data).toBe("COMPRESSED_DATA");
+  });
+
+  test("fresh responses carry cachedAt and ageMs", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod",
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.status).toBe("fresh");
+    expect(typeof body.cachedAt).toBe("string");
+    expect(typeof body.ageMs).toBe("number");
+    expect(body.ageMs).toBeGreaterThanOrEqual(0);
+  });
+
+  test("stale responses carry cachedAt and ageMs", async () => {
+    await cache.set("pod", "OLD_DATA");
+    await app.close();
+    cache = new KubeCache(cacheDir, 0);
+    app = buildApp(cache);
+    await app.ready();
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod",
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.status).toBe("stale");
+    expect(body.data).toBe("OLD_DATA");
+    expect(typeof body.cachedAt).toBe("string");
+    expect(typeof body.ageMs).toBe("number");
+  });
+
+  test("answers expired without data past the maximum age and refreshes once", async () => {
+    await app.close();
+    // Effective max age is max(maxAge, ttl) = 100ms
+    cache = new KubeCache(cacheDir, 100, 100);
+    const oldCachedAt = new Date(Date.now() - 60000).toISOString();
+    await fse.writeJson(path.join(cache.getCacheDir(), "pod.json"), {
+      data: "OLD_DATA",
+      cachedAt: oldCachedAt,
+      type: "pod",
+    });
+    // Keep the background refresh pending so the throttle can be observed
+    let resolveFetch: (value: string) => void = () => {};
+    mockExecuteGetRequest.mockReturnValue(
+      new Promise<string>((resolve) => {
+        resolveFetch = resolve;
+      }),
+    );
+    app = buildApp(cache);
+    await app.ready();
+
+    const first = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod",
+    });
+    expect(first.statusCode).toBe(200);
+    const firstBody = first.json();
+    expect(firstBody.status).toBe("expired");
+    expect(firstBody.data).toBeUndefined();
+    expect(firstBody.cachedAt).toBe(oldCachedAt);
+    expect(typeof firstBody.ageMs).toBe("number");
+
+    // A second expired read must not start a duplicate background refresh
+    const second = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod",
+    });
+    expect(second.json().status).toBe("expired");
+    expect(mockExecuteGetRequest).toHaveBeenCalledTimes(1);
+
+    resolveFetch("NEW_DATA");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const entry = await cache.get("pod");
+    expect(entry?.data).toBe("NEW_DATA");
+  });
+
+  test("treats an unparsable cachedAt as expired", async () => {
+    await app.close();
+    cache = new KubeCache(cacheDir, 30000, 30000);
+    await fse.writeJson(path.join(cache.getCacheDir(), "pod.json"), {
+      data: "OLD_DATA",
+      cachedAt: "not-a-timestamp",
+      type: "pod",
+    });
+    app = buildApp(cache);
+    await app.ready();
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod",
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.status).toBe("expired");
+    expect(body.data).toBeUndefined();
+    expect(body.ageMs).toBeUndefined();
+  });
+
+  test("keeps serving an expired answer when the background refresh fails", async () => {
+    await app.close();
+    cache = new KubeCache(cacheDir, 100, 100);
+    await fse.writeJson(path.join(cache.getCacheDir(), "pod.json"), {
+      data: "OLD_DATA",
+      cachedAt: new Date(Date.now() - 60000).toISOString(),
+      type: "pod",
+    });
+    mockExecuteGetRequest.mockRejectedValue(new Error("kubectl down"));
+    app = buildApp(cache);
+    await app.ready();
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/resources/data/pod",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().status).toBe("expired");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("kubectl down"),
+    );
   });
 });

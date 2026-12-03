@@ -536,4 +536,115 @@ describe("DialogLogs", () => {
     expect(document.body.textContent).toContain("retried-line");
     wrapper.unmount();
   });
+
+  it("follows a single pod incrementally with sinceTime and dedupes the boundary", async () => {
+    vi.useFakeTimers();
+    const posts = vi
+      .spyOn(axios, "post")
+      .mockResolvedValueOnce({ data: { result: POD_JSON } })
+      .mockResolvedValueOnce({
+        data: {
+          result:
+            "2026-12-03T10:00:01Z one\n2026-12-03T10:00:02Z two\n",
+        },
+      })
+      .mockResolvedValue({
+        data: {
+          result:
+            "2026-12-03T10:00:02Z two\n2026-12-03T10:00:03Z three\n",
+        },
+      });
+
+    const wrapper = await mountDialog();
+    await advancedToggle().trigger("click");
+    await checkbox("Follow").setValue(true);
+    await flushPromises();
+
+    const followCall = posts.mock.calls.at(-1)?.[1] as any;
+    expect(followCall.sinceTime).toBe("2026-12-03T10:00:02Z");
+    expect(followCall.timestamps).toBe(true);
+    expect(followCall.argument).toBe("");
+
+    const text =
+      document.body.querySelector("#dialog-details-logs-text")?.textContent ||
+      "";
+    expect(text).toContain("three");
+    expect(text.split("two").length - 1).toBe(1);
+    wrapper.unmount();
+  });
+
+  it("follows merged pods on an adaptive interval", async () => {
+    vi.useFakeTimers();
+    const posts = vi
+      .spyOn(axios, "post")
+      .mockResolvedValue({ data: { result: "2026-12-03T10:00:01Z line" } });
+
+    const wrapper = await mountMerged([makePod("web-a"), makePod("web-b")]);
+    await advancedToggle().trigger("click");
+
+    const callsAtStart = posts.mock.calls.length;
+    await checkbox("Follow").setValue(true);
+    await flushPromises();
+    // Two pods are queried straight away.
+    expect(posts.mock.calls.length).toBe(callsAtStart + 2);
+
+    posts.mockClear();
+    // Two pods -> 4500ms: nothing at 4000ms, both at 4500ms.
+    vi.advanceTimersByTime(4000);
+    await flushPromises();
+    expect(posts).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(500);
+    await flushPromises();
+    expect(posts).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it("resets the incremental cursor when Timestamps is toggled", async () => {
+    vi.useFakeTimers();
+    const posts = vi
+      .spyOn(axios, "post")
+      .mockResolvedValueOnce({ data: { result: POD_JSON } })
+      .mockResolvedValue({
+        data: { result: "2026-12-03T10:00:01Z one" },
+      });
+
+    const wrapper = await mountDialog();
+    await advancedToggle().trigger("click");
+    await checkbox("Timestamps").setValue(false);
+    await flushPromises();
+
+    const payload = posts.mock.calls.at(-1)?.[1] as any;
+    expect(payload.sinceTime).toBeUndefined();
+    expect(payload.timestamps).toBe(true);
+
+    const text =
+      document.body.querySelector("#dialog-details-logs-text")?.textContent ||
+      "";
+    expect(text).not.toContain("2026-");
+    expect(text).toContain("one");
+    wrapper.unmount();
+  });
+
+  it("caps the rendered log lines to the newest ten thousand", async () => {
+    const lines = Array.from(
+      { length: 10005 },
+      (_, index) => `2026-12-03T10:00:00Z line-${index}`,
+    );
+    vi.spyOn(axios, "post")
+      .mockResolvedValueOnce({ data: { result: POD_JSON } })
+      .mockResolvedValueOnce({ data: { result: lines.join("\n") } })
+      .mockResolvedValue({ data: { result: "" } });
+
+    const wrapper = await mountDialog();
+
+    const text =
+      document.body.querySelector("#dialog-details-logs-text")?.textContent ||
+      "";
+    const rendered = text.split("\n");
+    expect(rendered).toHaveLength(10000);
+    expect(rendered[0]).toContain("line-5");
+    expect(rendered.at(-1)).toContain("line-10004");
+    wrapper.unmount();
+  });
 });

@@ -152,6 +152,26 @@ describe("LoadTypeItems", () => {
     getMock.mockRejectedValue(axiosError(500));
     await expect(LoadTypeItems("pod")).rejects.toBeInstanceOf(SearchLoadError);
   });
+
+  it("raises a SearchLoadError for an expired response and does not cache it", async () => {
+    getMock.mockResolvedValue({ data: { status: "expired" } });
+
+    await expect(LoadTypeItems("pod", { force: true })).rejects.toMatchObject({
+      name: "SearchLoadError",
+      message: "Resource data is too old; retrying shortly.",
+    });
+
+    // Not cached: a later successful response still fetches.
+    getMock.mockResolvedValue(compressedItems([{ metadata: { name: "a" } }]));
+    await expect(LoadTypeItems("pod", { force: true })).resolves.toHaveLength(1);
+  });
+
+  it("raises a SearchLoadError for a response without data", async () => {
+    getMock.mockResolvedValue({ data: { status: "fresh" } });
+    await expect(LoadTypeItems("pod", { force: true })).rejects.toBeInstanceOf(
+      SearchLoadError,
+    );
+  });
 });
 
 describe("OrderTypesForSearch", () => {

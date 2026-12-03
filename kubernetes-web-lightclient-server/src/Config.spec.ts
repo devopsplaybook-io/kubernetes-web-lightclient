@@ -226,3 +226,48 @@ describe("proxy and LLM recommendation configuration", () => {
     expect(config.LLM_RECOMMENDATION_MAX_SUMMARY_CHARS).toBe(2000);
   });
 });
+
+describe("cache configuration", () => {
+  const ENV_KEYS = ["CACHE_TTL", "CACHE_MAX_AGE"];
+  const savedEnv: Record<string, string | undefined> = {};
+  let tmpDir: string;
+
+  beforeEach(() => {
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-web-config-cache-"));
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedEnv[key];
+      }
+    }
+    fs.removeSync(tmpDir);
+  });
+
+  function newConfig(): Config {
+    const config = new Config();
+    config.CONFIG_FILE = path.join(tmpDir, "config.json");
+    return config;
+  }
+
+  test("defaults to a 30 s TTL and a 1 h maximum served age", async () => {
+    const config = newConfig();
+    await config.reload();
+    expect(config.CACHE_TTL).toBe(30000);
+    expect(config.CACHE_MAX_AGE).toBe(3600000);
+  });
+
+  test("reads CACHE_MAX_AGE from the environment", async () => {
+    process.env.CACHE_MAX_AGE = "7200000";
+    const config = newConfig();
+    await config.reload();
+    expect(config.CACHE_MAX_AGE).toBe(7200000);
+  });
+});

@@ -1,13 +1,55 @@
+jest.mock("../OTelContext", () => {
+  const logger = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  };
+  return {
+    OTelLogger: () => ({
+      createModuleLogger: () => logger,
+    }),
+  };
+});
+
+// SWC snapshots the value of each CommonJS export into the ES namespace
+// object, so `jest.spyOn` on an import cannot reach the reference KubeCache
+// holds. Mock the module instead so both share the same jest.fn wrappers.
+jest.mock("fs-extra", () => {
+  const actual = jest.requireActual("fs-extra");
+  return {
+    ...actual,
+    __esModule: true,
+    readJson: jest.fn(actual.readJson),
+    writeJson: jest.fn(actual.writeJson),
+    rename: jest.fn(actual.rename),
+  };
+});
+
 import * as fse from "fs-extra";
 import * as path from "path";
 import * as os from "os";
+import { OTelLogger } from "../OTelContext";
 import { KubeCache } from "./KubeCache";
+
+const mockLogger = OTelLogger().createModuleLogger("test") as unknown as {
+  warn: jest.Mock;
+  error: jest.Mock;
+};
+const readJsonMock = fse.readJson as unknown as jest.Mock;
+const writeJsonMock = fse.writeJson as unknown as jest.Mock;
+const renameMock = fse.rename as unknown as jest.Mock;
+
+function entryFor(data: string, cachedAt: string, type = "pods") {
+  return { data, cachedAt, type };
+}
 
 describe("KubeCache", () => {
   let cacheDir: string;
   let cache: KubeCache;
 
   beforeEach(async () => {
+    jest.clearAllMocks();
     cacheDir = path.join(os.tmpdir(), `kube-cache-test-${Date.now()}`);
     cache = new KubeCache(cacheDir, 100); // 100ms TTL for testing
   });
@@ -158,5 +200,101 @@ describe("KubeCache", () => {
     expect(
       await fse.pathExists(path.join(cache.getCacheDir(), "pods.json")),
     ).toBe(true);
+  });
+
+  test("serves repeated gets from memory without re-reading the file", async () => {
+    const filePath = path.join(cache.getCacheDir(), "pods.json");
+    await fse.writeJson(
+      filePath,
+      entryFor("ZGF0YQ==", new Date().toISOString()),
+    );
+    readJsonMock.mockClear();
+
+    expect((await cache.get("pods"))?.data).toBe("ZGF0YQ==");
+    expect((await cache.get("pods"))?.data).toBe("ZGF0YQ==");
+    expect(readJsonMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("clear drops the in-memory copy so a rewritten file is re-read", async () => {
+    await cache.set("pods", "ZGF0YTE=");
+    await cache.clear("pods");
+    await fse.writeJson(
+      path.join(cache.getCacheDir(), "pods.json"),
+      entryFor("ZGF0YTI=", new Date().toISOString()),
+    );
+
+    expect((await cache.get("pods"))?.data).toBe("ZGF0YTI=");
+  });
+
+  test("clearAll drops every in-memory copy", async () => {
+    await cache.set("pods", "ZGF0YTE=");
+    await cache.clearAll();
+    await fse.writeJson(
+      path.join(cache.getCacheDir(), "pods.json"),
+      entryFor("ZGF0YTI=", new Date().toISOString()),
+    );
+
+    expect((await cache.get("pods"))?.data).toBe("ZGF0YTI=");
+  });
+
+  test("treats an unparsable cachedAt as stale and expired", () => {
+    const bad = entryFor("ZGF0YQ==", "not-a-timestamp");
+
+    expect(cache.getEntryAgeMs(bad)).toBeNull();
+    expect(cache.getEntryAgeMs(null)).toBeNull();
+    expect(cache.isStaleEntry(bad)).toBe(true);
+    expect(cache.isEntryExpired(bad)).toBe(true);
+  });
+
+  test("computes the entry age and the expiry boundary", () => {
+    const cachedAt = new Date(Date.now() - 1000).toISOString();
+    const entry = entryFor("ZGF0YQ==", cachedAt);
+
+    const age = cache.getEntryAgeMs(entry);
+    expect(age).not.toBeNull();
+    expect(age as number).toBeGreaterThanOrEqual(1000);
+
+    expect(cache.isEntryExpired(entry, 60000)).toBe(false);
+    expect(cache.isEntryExpired(entry, 0)).toBe(true);
+  });
+
+  test("uses the effective maximum age (never below the TTL)", () => {
+    const shortMax = new KubeCache(cacheDir, 5000, 1000);
+    expect(shortMax.getMaxAge()).toBe(5000);
+    const longMax = new KubeCache(cacheDir, 1000, 60000);
+    expect(longMax.getMaxAge()).toBe(60000);
+  });
+
+  test("two concurrent writes use distinct temp files and leave no tmp behind", async () => {
+    writeJsonMock.mockClear();
+    await Promise.all([
+      cache.set("pods", "ZGF0YTE="),
+      cache.set("pods", "ZGF0YTI="),
+    ]);
+
+    const tempPaths = writeJsonMock.mock.calls.map((call) => String(call[0]));
+    expect(tempPaths).toHaveLength(2);
+    expect(tempPaths[0]).not.toBe(tempPaths[1]);
+    for (const tempPath of tempPaths) {
+      expect(tempPath).toMatch(/\.tmp$/);
+    }
+    const files = await fse.readdir(cache.getCacheDir());
+    expect(files).toEqual(["pods.json"]);
+  });
+
+  test("logs a warning (not an error) and cleans the temp file when rename fails", async () => {
+    renameMock.mockImplementationOnce(() =>
+      Promise.reject(new Error("rename failed")),
+    );
+
+    await cache.set("pods", "ZGF0YQ==");
+
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("rename failed"),
+    );
+    expect(mockLogger.error).not.toHaveBeenCalled();
+    const files = await fse.readdir(cache.getCacheDir());
+    expect(files.filter((file) => file.endsWith(".tmp"))).toEqual([]);
+    expect(files).not.toContain("pods.json");
   });
 });

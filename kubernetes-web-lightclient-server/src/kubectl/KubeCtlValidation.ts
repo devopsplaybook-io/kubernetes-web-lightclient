@@ -34,7 +34,8 @@ export type ValidationErrorField =
   | "pod"
   | "container"
   | "selector"
-  | "payload";
+  | "payload"
+  | "sinceTime";
 
 export type ArgumentBuildResult =
   | { ok: true; argv: string[] }
@@ -456,6 +457,7 @@ export interface LogsPayload {
   container?: string;
   argument?: string;
   timestamps?: boolean;
+  sinceTime?: string;
 }
 
 export interface SecretRevealPayload {
@@ -498,17 +500,35 @@ const LOGS_SINCE_REGEX = /^--since=(10m|1h|24h)$/;
 // Pod logs are capped server-side so a follow/auto-refresh poll never
 // re-sends an unbounded payload (a pod can have gigabytes of history).
 const LOG_TAIL_LINES = 5000;
+// Incremental follow reads only append the lines after the client's cursor, so
+// a smaller tail bound is enough and further bounds the per-tick payload.
+const LOG_INCREMENTAL_TAIL_LINES = 1000;
+const MAX_LOG_SINCE_TIME_LENGTH = 35;
+// Anchored RFC 3339 timestamp (up to 9 fractional digits, `Z` or ±HH:MM).
+const LOG_SINCE_TIME_REGEX =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+function IsValidSinceTime(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_LOG_SINCE_TIME_LENGTH &&
+    LOG_SINCE_TIME_REGEX.test(value) &&
+    !Number.isNaN(Date.parse(value))
+  );
+}
 
 /**
  * Rebuild a validated kubectl argument vector for POST /api/kubectl/logs.
  * The optional argument string only accepts the exact option tokens the logs
- * dialog produces (`--since=10m|1h|24h`, `--previous`).
+ * dialog produces (`--since=10m|1h|24h`, `--previous`). An optional `sinceTime`
+ * switches the request to an incremental `--since-time` read: a smaller tail
+ * bound plus forced timestamps so the client can keep its cursor.
  */
 export function BuildLogsArgs(payload: LogsPayload): ArgumentBuildResult {
   if (!payload) {
     return { ok: false, error: "missing request payload", field: "payload" };
   }
-  const { namespace, pod, container, argument, timestamps } = payload;
+  const { namespace, pod, container, argument, timestamps, sinceTime } = payload;
   if (!IsValidNamespace(namespace)) {
     return {
       ok: false,
@@ -533,6 +553,16 @@ export function BuildLogsArgs(payload: LogsPayload): ArgumentBuildResult {
     }
   }
 
+  const hasSinceTime =
+    sinceTime !== undefined && sinceTime !== null && sinceTime !== "";
+  if (hasSinceTime && !IsValidSinceTime(sinceTime)) {
+    return {
+      ok: false,
+      error: `invalid sinceTime ${rejected(sinceTime)}`,
+      field: "sinceTime",
+    };
+  }
+
   const argv = ["logs", "-n", namespace, pod];
   if (container) {
     argv.push("-c", container);
@@ -545,6 +575,14 @@ export function BuildLogsArgs(payload: LogsPayload): ArgumentBuildResult {
         continue;
       }
       if (LOGS_SINCE_REGEX.test(token)) {
+        if (hasSinceTime) {
+          return {
+            ok: false,
+            error:
+              "sinceTime cannot be combined with a --since option, the last seen timestamp already bounds the read",
+            field: "argument",
+          };
+        }
         argv.push(token);
         continue;
       }
@@ -555,6 +593,15 @@ export function BuildLogsArgs(payload: LogsPayload): ArgumentBuildResult {
       };
     }
   }
+
+  if (hasSinceTime) {
+    argv.push(`--since-time=${sinceTime}`);
+    argv.push(`--tail=${LOG_INCREMENTAL_TAIL_LINES}`);
+    // Timestamps are the cursor: force them even if the display toggle is off.
+    argv.push("--timestamps");
+    return { ok: true, argv };
+  }
+
   argv.push(`--tail=${LOG_TAIL_LINES}`);
   if (timestamps !== false) {
     argv.push("--timestamps");

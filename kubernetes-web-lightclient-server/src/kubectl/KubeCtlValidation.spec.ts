@@ -577,6 +577,91 @@ describe("KubeCtlValidation", () => {
         field: "payload",
       });
     });
+
+    test("accepts a sinceTime and switches to an incremental timestamped read", () => {
+      const result = BuildLogsArgs({
+        namespace: "default",
+        pod: "my-pod",
+        container: "my-container",
+        sinceTime: "2026-12-03T13:42:33.123456789Z",
+      });
+      expect(result).toEqual({
+        ok: true,
+        argv: [
+          "logs",
+          "-n",
+          "default",
+          "my-pod",
+          "-c",
+          "my-container",
+          "--since-time=2026-12-03T13:42:33.123456789Z",
+          "--tail=1000",
+          "--timestamps",
+        ],
+      });
+    });
+
+    test("accepts a sinceTime with an offset timezone", () => {
+      const result = BuildLogsArgs({
+        namespace: "default",
+        pod: "my-pod",
+        sinceTime: "2026-12-03T13:42:33+02:00",
+      });
+      expect(result.ok).toBe(true);
+      if (result.ok === true) {
+        expect(result.argv).toContain("--since-time=2026-12-03T13:42:33+02:00");
+      }
+    });
+
+    test("forces timestamps for an incremental read even when disabled", () => {
+      const result = BuildLogsArgs({
+        namespace: "default",
+        pod: "my-pod",
+        sinceTime: "2026-12-03T13:42:33Z",
+        timestamps: false,
+      });
+      expect(result).toEqual({
+        ok: true,
+        argv: [
+          "logs",
+          "-n",
+          "default",
+          "my-pod",
+          "--since-time=2026-12-03T13:42:33Z",
+          "--tail=1000",
+          "--timestamps",
+        ],
+      });
+    });
+
+    test.each([
+      "not-a-timestamp",
+      "2026-13-03T13:42:33Z",
+      "2026-12-03T13:42:33",
+      "2026-12-03T13:42:33.Z",
+      "2026-12-03T13:42:33Z extra",
+      "2026-12-03T13:42:33.1234567890Z",
+    ])("rejects invalid sinceTime %j", (sinceTime) => {
+      const result = BuildLogsArgs({
+        namespace: "default",
+        pod: "my-pod",
+        sinceTime,
+      });
+      expect(result.ok).toBe(false);
+      if (result.ok === false) {
+        expect(result.field).toBe("sinceTime");
+      }
+    });
+
+    test("rejects sinceTime combined with a --since option", () => {
+      const result = BuildLogsArgs({
+        namespace: "default",
+        pod: "my-pod",
+        argument: "--since=1h",
+        sinceTime: "2026-12-03T13:42:33Z",
+      });
+      expect(result).toMatchObject({ ok: false, field: "argument" });
+    });
   });
 
   describe("BuildSecretRevealArgs", () => {

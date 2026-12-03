@@ -77,6 +77,7 @@ export class KubeCtlLogsRoutes {
         container?: string;
         argument?: string;
         timestamps?: boolean;
+        sinceTime?: string;
       };
     }
     fastify.post<PostCommand>("/", async (req, res) => {

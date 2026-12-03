@@ -37,8 +37,9 @@
           class="bi bi-arrow-clockwise"
           :class="{ spin: kubernetesObjectStore.loading }"
           v-on:click="refreshObject()"
-        ></i
-      ></span>
+        ></i>
+        <small v-if="dataAgeLabel" class="data-age">{{ dataAgeLabel }}</small></span
+      >
     </div>
     <ListPager :type-id="objectType" />
     <AccessDeniedPanel
@@ -224,6 +225,7 @@ import {
   permissionDenialForError,
 } from "~~/services/PermissionErrors";
 import { CurrentUserStore } from "~~/stores/CurrentUserStore";
+import { FormatCacheAgeLabel } from "~~/services/DataFreshness";
 
 export default {
   data() {
@@ -285,6 +287,16 @@ export default {
         return raw.filter((value) => typeof value === "string");
       }
       return typeof raw === "string" ? raw : null;
+    },
+    // How old the cached list data shown for the active type is (M4).
+    dataAgeLabel() {
+      if (this.drilldown) {
+        return "";
+      }
+      return FormatCacheAgeLabel(
+        this.kubernetesObjectStore.cachedAtByType?.[this.objectType],
+        this.kubernetesObjectStore.statusByType?.[this.objectType],
+      );
     },
   },
   async created() {
@@ -642,6 +654,12 @@ select {
 }
 #object-actions span {
   padding-top: 0.3rem;
+}
+#object-actions .data-age {
+  margin-left: 0.5em;
+  font-size: 0.75em;
+  opacity: 0.7;
+  white-space: nowrap;
 }
 #object-search {
   padding-top: 0.5em;

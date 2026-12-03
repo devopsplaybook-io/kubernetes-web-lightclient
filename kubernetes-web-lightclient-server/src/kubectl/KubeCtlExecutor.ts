@@ -77,6 +77,46 @@ export function ShouldRedactSecretGet(args: string[]): boolean {
   return false;
 }
 
+// Plural kubectl names -> the canonical singular built-in id used by the
+// cache route. Unknown names (CRDs, shorthands) are returned unchanged.
+const CANONICAL_RESOURCE_NAMES: Record<string, string> = {
+  pods: "pod",
+  deployments: "deployment",
+  statefulsets: "statefulset",
+  daemonsets: "daemonset",
+  replicasets: "replicaset",
+  jobs: "job",
+  cronjobs: "cronjob",
+  services: "service",
+  ingresses: "ingress",
+  networkpolicies: "networkpolicy",
+  configmaps: "configmap",
+  pvcs: "pvc",
+  secrets: "secret",
+  serviceaccounts: "serviceaccount",
+  hpas: "hpa",
+  pdbs: "pdb",
+  roles: "role",
+  rolebindings: "rolebinding",
+  namespaces: "namespace",
+  nodes: "node",
+  pvs: "pv",
+  storageclasses: "storageclass",
+  clusterroles: "clusterrole",
+  clusterrolebindings: "clusterrolebinding",
+  customresourcedefinitions: "customresourcedefinition",
+  // `events` is its own built-in id and stays as-is.
+};
+
+/**
+ * Normalize a kubectl resource name so the cache route's singular id and the
+ * stats loop's plural name coalesce into a single queue key (e.g. `pod` and
+ * `pods`). Unknown/CRD names are left untouched.
+ */
+export function CanonicalResourceName(name: string): string {
+  return CANONICAL_RESOURCE_NAMES[name] ?? name;
+}
+
 /**
  * Deduplication key for a kubectl argument vector. Only read-only commands
  * are coalesced; side-effect commands (delete, scale, create, ...) must
@@ -103,7 +143,7 @@ export function DedupKeyFor(args: string[]): string | null {
     args[3] === "-o" &&
     args[4] === "json"
   ) {
-    return `get:${args[1]}`;
+    return `get:${CanonicalResourceName(args[1])}`;
   }
   return null;
 }
@@ -141,7 +181,7 @@ export class KubeCtlExecutor {
     // Always fetch all namespaces - filtering is done on the client side
     const args = ["get", objectType, "-A", "-o", "json"];
     const isSecretList = objectType === "secret" || objectType === "secrets";
-    return this.enqueue(args, timeout, `get:${objectType}`)
+    return this.enqueue(args, timeout, `get:${CanonicalResourceName(objectType)}`)
       .then((stdout) =>
         isSecretList ? RedactSecretPayloads(stdout) : stdout,
       )

@@ -17,6 +17,7 @@ jest.mock("../OTelContext", () => ({
 }));
 
 import {
+  CanonicalResourceName,
   CompressOutput,
   DedupKeyFor,
   IsKubeObjectNotFoundError,
@@ -190,7 +191,36 @@ describe("KubeCtlExecutor", () => {
     expect(DedupKeyFor(["delete", "pod", "my-pod", "-n", "default"])).toBeNull();
     expect(DedupKeyFor(["scale", "deployment", "web", "--replicas=3"])).toBeNull();
     expect(DedupKeyFor(["logs", "-n", "default", "my-pod"])).toMatch(/^logs:/);
-    expect(DedupKeyFor(["get", "pods", "-A", "-o", "json"])).toBe("get:pods");
+    expect(DedupKeyFor(["get", "pods", "-A", "-o", "json"])).toBe("get:pod");
+  });
+
+  test("CanonicalResourceName normalizes built-in plurals and keeps unknown names", () => {
+    expect(CanonicalResourceName("pods")).toBe("pod");
+    expect(CanonicalResourceName("deployments")).toBe("deployment");
+    expect(CanonicalResourceName("customresourcedefinitions")).toBe(
+      "customresourcedefinition",
+    );
+    expect(CanonicalResourceName("pod")).toBe("pod");
+    expect(CanonicalResourceName("events")).toBe("events");
+    expect(CanonicalResourceName("widgets.example.com")).toBe(
+      "widgets.example.com",
+    );
+  });
+
+  test("coalesces the cache route's singular get with the stats loop's plural get", async () => {
+    const cacheRead = executor.executeGetRequest("pod");
+    const statsRead = executor.executeRawCommand([
+      "get",
+      "pods",
+      "-A",
+      "-o",
+      "json",
+    ]);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+
+    callbacks[0](null, '{"items":[]}');
+    expect(decode(await cacheRead)).toBe('{"items":[]}');
+    expect(await statsRead).toBe('{"items":[]}');
   });
 
   test("rejects with the kubectl error when the command fails", async () => {

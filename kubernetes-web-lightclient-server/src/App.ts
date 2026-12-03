@@ -109,7 +109,11 @@ Promise.resolve().then(async () => {
 
   // Initialize resource cache and remove any Secret list cached unredacted
   // by a previous version.
-  const kubeCache = new KubeCache(config.DATA_DIR, config.CACHE_TTL);
+  const kubeCache = new KubeCache(
+    config.DATA_DIR,
+    config.CACHE_TTL,
+    config.CACHE_MAX_AGE,
+  );
   await kubeCache.purgeLegacySecretCache();
 
   span.end();
