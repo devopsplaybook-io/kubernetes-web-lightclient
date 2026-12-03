@@ -491,6 +491,7 @@ describe("StatsDataRecommendation", () => {
         LLM_API_KEY: "initial-key",
         LLM_API_URL: "http://initial",
         LLM_MODEL: "initial-model",
+        LLM_REQUEST_TIMEOUT_MS: 60000,
         NOTIFICATIONS_API: "",
         NOTIFICATIONS_TOKEN: "",
         APPLICATION_TITLE: "Test",
@@ -547,7 +548,23 @@ describe("StatsDataRecommendation", () => {
           apiKey: "new-key",
           apiUrl: "http://new",
           model: "new-model",
+          timeoutMs: 60000,
         }),
+      );
+    });
+
+    test("applies the configured LLM outbound timeout", async () => {
+      await StatsDataRecommendationInit(
+        mockSpan as unknown as Span,
+        testConfig(),
+      );
+
+      StatsDataRecommendationReconfigure(
+        testConfig({ LLM_REQUEST_TIMEOUT_MS: 5000 }),
+      );
+
+      expect(llmClientMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ timeoutMs: 5000 }),
       );
     });
 

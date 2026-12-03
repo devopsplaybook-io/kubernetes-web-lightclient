@@ -132,6 +132,7 @@ describe("proxy and LLM recommendation configuration", () => {
     "LLM_RECOMMENDATION_INCLUDE_POD_NAMES",
     "LLM_RECOMMENDATION_TOP_N",
     "LLM_RECOMMENDATION_MAX_SUMMARY_CHARS",
+    "LLM_REQUEST_TIMEOUT_MS",
   ];
   const savedEnv: Record<string, string | undefined> = {};
   let tmpDir: string;
@@ -224,6 +225,17 @@ describe("proxy and LLM recommendation configuration", () => {
     expect(config.LLM_RECOMMENDATION_INCLUDE_POD_NAMES).toBe(true);
     expect(config.LLM_RECOMMENDATION_TOP_N).toBe(5);
     expect(config.LLM_RECOMMENDATION_MAX_SUMMARY_CHARS).toBe(2000);
+  });
+
+  test("LLM_REQUEST_TIMEOUT_MS defaults to 60000 and can be overridden", async () => {
+    const config = newConfig();
+    await config.reload();
+    expect(config.LLM_REQUEST_TIMEOUT_MS).toBe(60000);
+
+    process.env.LLM_REQUEST_TIMEOUT_MS = "5000";
+    const overridden = newConfig();
+    await overridden.reload();
+    expect(overridden.LLM_REQUEST_TIMEOUT_MS).toBe(5000);
   });
 });
 

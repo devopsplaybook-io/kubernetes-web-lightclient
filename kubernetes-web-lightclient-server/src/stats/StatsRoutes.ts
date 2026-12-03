@@ -16,6 +16,9 @@ import {
   RecommendationIsGenerating,
 } from "./StatsDataRecommendation";
 import { BuildEtag, SendConditionalJson } from "./StatsEtag";
+import { OTelLogger } from "../OTelContext";
+
+const logger = OTelLogger().createModuleLogger("StatsRoutes");
 
 export class StatsRoutes {
   //
@@ -70,12 +73,16 @@ export class StatsRoutes {
       }
       const recommendation = await RecommendationGetCached();
       const enabled = RecommendationIsEnabled();
+      const generating = RecommendationIsGenerating();
       const etag = BuildEtag(
         "recommendation",
-        `${enabled ? "on" : "off"}-${recommendation?.generatedAt ?? "none"}`,
+        `${enabled ? "on" : "off"}-${
+          recommendation?.generatedAt ?? "none"
+        }-${generating ? "1" : "0"}`,
       );
       return SendConditionalJson(req, res, etag, () => ({
         enabled,
+        generating,
         recommendation,
       }));
     });
@@ -98,11 +105,14 @@ export class StatsRoutes {
           error: "A recommendation generation is already in progress",
         });
       }
-      await RecommendationGenerate();
-      return res.status(200).send({
-        enabled: true,
-        recommendation: await RecommendationGetCached(),
+      // The generation can take tens of seconds: run it in the background and
+      // let clients poll GET /api/stats/recommendation for the result. Errors
+      // are already logged by the generator; this catch only guards against
+      // an unhandled rejection.
+      RecommendationGenerate().catch((error) => {
+        logger.warn(`Recommendation generation failed: ${error.message}`);
       });
+      return res.status(202).send({ enabled: true, status: "generating" });
     });
   }
 }

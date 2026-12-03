@@ -52,3 +52,60 @@ jobs:
 
       - name: Validate manifests
         run: /tmp/kubeconform -strict -summary /tmp/app.yaml /tmp/app-nodeports.yaml
+
+  # Prove the shipped SQL works on a real Postgres: a fresh database gets
+  # metadata.value TEXT (the database-managed JWT key is a UUID), and an
+  # existing database created with the legacy INTEGER column is corrected by
+  # the init-0007.sql migration.
+  postgres-schema-check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: app
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fresh database schema accepts the JWT signing key
+        working-directory: kubernetes-web-lightclient-server
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -q -f sql/init-0000.sql
+          for file in $(ls sql/init-0*.sql | sort | grep -v 'init-0000.sql'); do
+            echo "Applying ${file}"
+            psql -v ON_ERROR_STOP=1 -q -f "${file}"
+          done
+          TYPE=$(psql -tA -c "SELECT data_type FROM information_schema.columns WHERE table_name='metadata' AND column_name='value'")
+          echo "metadata.value type: ${TYPE}"
+          test "${TYPE}" = "text"
+          psql -v ON_ERROR_STOP=1 -q -c "INSERT INTO metadata (type, value, dateCreated) VALUES ('db_version', '7', now()::text), ('auth_token', gen_random_uuid()::text, now()::text)"
+          psql -v ON_ERROR_STOP=1 -q -c "SELECT MAX(CAST(value AS INTEGER)) FROM metadata WHERE type='db_version'"
+
+      - name: Legacy INTEGER column is upgraded by init-0007.sql
+        working-directory: kubernetes-web-lightclient-server
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE upgrade"
+          export PGDATABASE=upgrade
+          psql -v ON_ERROR_STOP=1 -q -c "CREATE TABLE metadata (type VARCHAR(100) NOT NULL, value INTEGER NOT NULL, dateCreated VARCHAR(100) NOT NULL)"
+          psql -v ON_ERROR_STOP=1 -q -c "INSERT INTO metadata (type, value, dateCreated) VALUES ('db_version', 6, now()::text)"
+          psql -v ON_ERROR_STOP=1 -q -f sql/init-0007.sql
+          TYPE=$(psql -tA -c "SELECT data_type FROM information_schema.columns WHERE table_name='metadata' AND column_name='value'")
+          echo "metadata.value type after migration: ${TYPE}"
+          test "${TYPE}" = "text"
+          psql -v ON_ERROR_STOP=1 -q -c "INSERT INTO metadata (type, value, dateCreated) VALUES ('auth_token', gen_random_uuid()::text, now()::text)"
+          psql -v ON_ERROR_STOP=1 -q -c "SELECT MAX(CAST(value AS INTEGER)) FROM metadata WHERE type='db_version'"

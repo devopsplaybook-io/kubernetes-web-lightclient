@@ -433,7 +433,10 @@ describe("authorization matrix for application routes", () => {
           routeCase.url,
           routeCase.payload,
         );
-        expect(res.statusCode).toBe(200);
+        // Regeneration is asynchronous: it answers 202 Accepted.
+        expect(res.statusCode).toBe(
+          routeCase.url === "/api/stats/recommendation/regenerate" ? 202 : 200,
+        );
       }
     },
   );

@@ -43,6 +43,11 @@ spec:
           env:
             - name: APPLICATION_TITLE
               value: Kubernetes
+            # Mounted as a directory so kubelet propagates ConfigMap updates
+            # (a subPath mount is never refreshed) and the file watcher can
+            # reload the configuration without a restart.
+            - name: CONFIG_FILE
+              value: /config/config.json
           resources:
             limits:
               memory: 500Mi
@@ -54,8 +59,7 @@ spec:
             - mountPath: /data
               name: pod-volume
             - name: config-volume
-              mountPath: /opt/app/kubernetes-web-lightclient/config.json
-              subPath: config.json
+              mountPath: /config
           imagePullPolicy: Always
           securityContext:
             allowPrivilegeEscalation: false

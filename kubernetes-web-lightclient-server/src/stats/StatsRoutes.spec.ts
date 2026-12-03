@@ -111,19 +111,16 @@ describe("StatsRoutes", () => {
     expect(mockRecommendationGenerate).not.toHaveBeenCalled();
   });
 
-  test("POST regenerate returns 200 with the cached recommendation", async () => {
-    mockRecommendationGetCached.mockResolvedValue({
-      generatedAt: "2026-10-01T00:00:00.000Z",
-      analysis: "analysis",
-      recommendations: "recommendations",
-    });
+  test("POST regenerate answers 202 without awaiting the generation", async () => {
+    // A generation that never settles must not hold the HTTP response.
+    mockRecommendationGenerate.mockReturnValue(new Promise(() => {}));
     const res = await app.inject({
       method: "POST",
       url: "/api/stats/recommendation/regenerate",
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toEqual({ enabled: true, status: "generating" });
     expect(mockRecommendationGenerate).toHaveBeenCalledTimes(1);
-    expect(res.json().recommendation.analysis).toBe("analysis");
   });
 
   describe("conditional GETs", () => {
@@ -185,13 +182,18 @@ describe("StatsRoutes", () => {
         url: "/api/stats/recommendation",
       });
       expect(first.statusCode).toBe(200);
-      expect(first.headers.etag).toBe('"recommendation-on-none"');
+      expect(first.headers.etag).toBe('"recommendation-on-none-0"');
       expect(first.headers["cache-control"]).toBe("private, no-cache");
+      expect(first.json()).toEqual({
+        enabled: true,
+        generating: false,
+        recommendation: null,
+      });
 
       const cached = await app.inject({
         method: "GET",
         url: "/api/stats/recommendation",
-        headers: { "if-none-match": '"recommendation-on-none"' },
+        headers: { "if-none-match": '"recommendation-on-none-0"' },
       });
       expect(cached.statusCode).toBe(304);
       expect(cached.body).toBe("");
@@ -209,6 +211,28 @@ describe("StatsRoutes", () => {
         headers: { "if-none-match": '"recommendation-old"' },
       });
       expect(mismatch.statusCode).toBe(200);
+    });
+
+    test("the recommendation etag and payload expose the generating bit", async () => {
+      mockRecommendationIsGenerating.mockReturnValue(true);
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/stats/recommendation",
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers.etag).toBe('"recommendation-on-none-1"');
+      expect(res.json().generating).toBe(true);
+
+      // The flip back to not-generating changes the etag so a cached 304
+      // cannot hide the result.
+      mockRecommendationIsGenerating.mockReturnValue(false);
+      const after = await app.inject({
+        method: "GET",
+        url: "/api/stats/recommendation",
+        headers: { "if-none-match": '"recommendation-on-none-1"' },
+      });
+      expect(after.statusCode).toBe(200);
+      expect(after.json().generating).toBe(false);
     });
 
     test("auth is still evaluated before the 304 shortcut", async () => {

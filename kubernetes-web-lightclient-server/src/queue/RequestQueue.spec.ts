@@ -2,6 +2,8 @@ import {
   IsRequestQueueFullError,
   RequestQueue,
   RequestQueueFullError,
+  RequestQueueGetInstance,
+  RequestQueueReconfigure,
 } from "./RequestQueue";
 
 describe("RequestQueue", () => {
@@ -268,5 +270,59 @@ describe("RequestQueue", () => {
     await expect(queued).resolves.toBe("queued");
     await expect(joinActive).resolves.toBe("active");
     await expect(joinQueued).resolves.toBe("queued");
+  });
+
+  test("setDefaultTimeout applies to newly enqueued requests", async () => {
+    queue.setDefaultTimeout(30);
+
+    await expect(
+      queue.execute(null, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return "too late";
+      }),
+    ).rejects.toThrow("Request timed out after 30ms");
+    expect(queue.getDefaultTimeout()).toBe(30);
+  });
+
+  test("setMaxQueueLength rejects new requests at the new cap", async () => {
+    const cappedQueue = new RequestQueue(1, 5000, 20);
+    let releaseActive!: (value: string) => void;
+    const active = cappedQueue.execute(
+      null,
+      () =>
+        new Promise<string>((resolve) => {
+          releaseActive = resolve;
+        }),
+    );
+    cappedQueue.setMaxQueueLength(0);
+
+    await expect(cappedQueue.execute(null, async () => "overflow")).rejects.toBeInstanceOf(
+      RequestQueueFullError,
+    );
+    expect(cappedQueue.getMaxQueueLength()).toBe(0);
+
+    releaseActive("active");
+    await expect(active).resolves.toBe("active");
+  });
+
+  test("RequestQueueReconfigure mutates the existing singleton and keeps it", async () => {
+    const first = RequestQueueReconfigure(2, 5000, 20);
+    expect(RequestQueueGetInstance()).toBe(first);
+
+    const second = RequestQueueReconfigure(3, 7000, 10);
+    expect(second).toBe(first);
+    expect(first.getMaxConcurrency()).toBe(3);
+    expect(first.getDefaultTimeout()).toBe(7000);
+    expect(first.getMaxQueueLength()).toBe(10);
+  });
+
+  test("RequestQueueReconfigure creates the singleton when absent", () => {
+    // The first call in this file may reuse an instance created by another
+    // test; assert the returned singleton is the module one either way.
+    const queueFromReconfigure = RequestQueueReconfigure(4, 9000, 5);
+    expect(queueFromReconfigure).toBe(RequestQueueGetInstance());
+    expect(queueFromReconfigure.getMaxConcurrency()).toBe(4);
+    expect(queueFromReconfigure.getDefaultTimeout()).toBe(9000);
+    expect(queueFromReconfigure.getMaxQueueLength()).toBe(5);
   });
 });

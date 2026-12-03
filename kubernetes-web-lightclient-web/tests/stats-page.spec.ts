@@ -283,3 +283,149 @@ describe("stats page admin actions", () => {
     ).toBe(true);
   });
 });
+
+describe("stats page recommendation regeneration", () => {
+  const RECOMMENDATION_POLL_INTERVAL_MS = 3000;
+  const RECOMMENDATION_POLL_MAX_ATTEMPTS = 40;
+
+  function regenerationContext(overrides: Record<string, any> = {}) {
+    return {
+      disposed: false,
+      regenerating: false,
+      recommendationEnabled: true,
+      recommendation: null,
+      recommendationEtag: '"recommendation-old"',
+      accessError: null,
+      stopPolling: vi.fn(),
+      handleAccessError: methods.handleAccessError,
+      ...overrides,
+    };
+  }
+
+  it("polls the GET endpoint until generating clears and stores the result", async () => {
+    vi.useFakeTimers();
+    statsApiMocks.regenerateRecommendation.mockResolvedValue({
+      enabled: true,
+      status: "generating",
+    });
+    statsApiMocks.getRecommendation
+      .mockResolvedValueOnce({
+        notModified: false,
+        etag: '"recommendation-generating"',
+        data: { enabled: true, generating: true, recommendation: null },
+      })
+      .mockResolvedValueOnce({
+        notModified: false,
+        etag: '"recommendation-done"',
+        data: {
+          enabled: true,
+          generating: false,
+          recommendation: { analysis: "fresh analysis" },
+        },
+      });
+    const ctx = regenerationContext();
+
+    const promise = methods.regenerateRecommendation.call(ctx);
+    await vi.advanceTimersByTimeAsync(RECOMMENDATION_POLL_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(RECOMMENDATION_POLL_INTERVAL_MS);
+    await promise;
+
+    expect(statsApiMocks.getRecommendation).toHaveBeenCalledTimes(2);
+    expect(ctx.recommendation).toEqual({ analysis: "fresh analysis" });
+    expect(ctx.recommendationEtag).toBe('"recommendation-done"');
+    expect(ctx.regenerating).toBe(false);
+  });
+
+  it("keeps polling on 304 until the generation completes", async () => {
+    vi.useFakeTimers();
+    statsApiMocks.regenerateRecommendation.mockResolvedValue({
+      enabled: true,
+      status: "generating",
+    });
+    statsApiMocks.getRecommendation
+      .mockResolvedValueOnce({
+        notModified: true,
+        etag: '"recommendation-generating"',
+        data: null,
+      })
+      .mockResolvedValueOnce({
+        notModified: false,
+        etag: '"recommendation-done"',
+        data: { enabled: true, generating: false, recommendation: { analysis: "done" } },
+      });
+    const ctx = regenerationContext();
+
+    const promise = methods.regenerateRecommendation.call(ctx);
+    await vi.advanceTimersByTimeAsync(RECOMMENDATION_POLL_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(RECOMMENDATION_POLL_INTERVAL_MS);
+    await promise;
+
+    expect(statsApiMocks.getRecommendation).toHaveBeenCalledTimes(2);
+    expect(ctx.recommendation).toEqual({ analysis: "done" });
+  });
+
+  it("stops after the maximum number of attempts when generating never clears", async () => {
+    vi.useFakeTimers();
+    statsApiMocks.regenerateRecommendation.mockResolvedValue({
+      enabled: true,
+      status: "generating",
+    });
+    statsApiMocks.getRecommendation.mockResolvedValue({
+      notModified: false,
+      etag: '"recommendation-generating"',
+      data: { enabled: true, generating: true, recommendation: null },
+    });
+    const ctx = regenerationContext();
+
+    const promise = methods.regenerateRecommendation.call(ctx);
+    await vi.advanceTimersByTimeAsync(
+      RECOMMENDATION_POLL_INTERVAL_MS * RECOMMENDATION_POLL_MAX_ATTEMPTS,
+    );
+    await promise;
+
+    expect(statsApiMocks.getRecommendation).toHaveBeenCalledTimes(
+      RECOMMENDATION_POLL_MAX_ATTEMPTS,
+    );
+    expect(ctx.regenerating).toBe(false);
+  });
+
+  it("stops polling when the component is unmounted", async () => {
+    vi.useFakeTimers();
+    statsApiMocks.regenerateRecommendation.mockResolvedValue({
+      enabled: true,
+      status: "generating",
+    });
+    const ctx = regenerationContext({ disposed: true });
+
+    const promise = methods.regenerateRecommendation.call(ctx);
+    await vi.advanceTimersByTimeAsync(RECOMMENDATION_POLL_INTERVAL_MS);
+    await promise;
+
+    expect(statsApiMocks.getRecommendation).not.toHaveBeenCalled();
+    expect(ctx.regenerating).toBe(false);
+  });
+
+  it("routes a polling 403 through handleAccessError", async () => {
+    vi.useFakeTimers();
+    statsApiMocks.regenerateRecommendation.mockResolvedValue({
+      enabled: true,
+      status: "generating",
+    });
+    statsApiMocks.getRecommendation.mockRejectedValue(
+      forbidden("/api/stats/recommendation"),
+    );
+    const ctx = regenerationContext();
+
+    const promise = methods.regenerateRecommendation.call(ctx);
+    await vi.advanceTimersByTimeAsync(RECOMMENDATION_POLL_INTERVAL_MS);
+    await promise;
+
+    expect(ctx.accessError).toEqual({
+      scope: "stats:read",
+      title: "Missing scope",
+      message: expect.stringContaining("stats:read"),
+    });
+    expect(ctx.stopPolling).toHaveBeenCalledTimes(1);
+    expect(ctx.regenerating).toBe(false);
+  });
+});

@@ -5,22 +5,25 @@ const mockSpan = {
   setAttribute: jest.fn(),
 };
 
-jest.mock("../OTelContext", () => ({
-  OTelLogger: () => ({
-    createModuleLogger: () => ({
-      info: jest.fn(),
-      warn: jest.fn(),
-      error: jest.fn(),
-      debug: jest.fn(),
+jest.mock("../OTelContext", () => {
+  const logger = {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  };
+  return {
+    OTelLogger: () => ({
+      createModuleLogger: () => logger,
     }),
-  }),
-  OTelTracer: () => ({
-    startSpan: () => mockSpan,
-  }),
-  OTelMeter: () => ({
-    createObservableGauge: jest.fn(),
-  }),
-}));
+    OTelTracer: () => ({
+      startSpan: () => mockSpan,
+    }),
+    OTelMeter: () => ({
+      createObservableGauge: jest.fn(),
+    }),
+  };
+});
 
 const mockKubernetesCommand = jest.fn();
 
@@ -31,9 +34,15 @@ jest.mock("./StatsDataUtils", () => ({
 import {
   StatsDataGet,
   StatsDataGetEtag,
+  StatsDataMetricsReconfigure,
   StatsDataMetricsRunCapture,
   StatsDataMetricsSetup,
 } from "./StatsDataMetrics";
+import { OTelLogger } from "../OTelContext";
+
+const mockLogger = OTelLogger().createModuleLogger("test") as unknown as {
+  warn: jest.Mock;
+};
 
 const config = {
   STATS_FETCH_FREQUENCY: 3600,
@@ -261,5 +270,21 @@ describe("StatsDataMetrics", () => {
     const downsampleNode = stats.filter((s) => s.node === "node-downsample");
     expect(downsampleNode.length).toBeLessThanOrEqual(360);
     expect(downsampleNode.length).toBe(2);
+  });
+
+  test("clamps a zero fetch frequency to 10 seconds and warns", () => {
+    const setIntervalSpy = jest.spyOn(global, "setInterval");
+    StatsDataMetricsReconfigure({
+      STATS_FETCH_FREQUENCY: 0,
+      STATS_RETENTION: 3600,
+    } as unknown as Config);
+
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      10000,
+    );
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("STATS_FETCH_FREQUENCY=0"),
+    );
   });
 });

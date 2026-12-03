@@ -22,7 +22,8 @@ import {
   OTelSetTracer,
   OTelTracer,
 } from "./OTelContext";
-import { RequestQueueInit } from "./queue/RequestQueue";
+import { RequestQueueInit, RequestQueueReconfigure } from "./queue/RequestQueue";
+import { RegisterSpaFallback } from "./SpaFallback";
 import {
   StatsDataInit,
   StatsDataIsReady,
@@ -59,6 +60,9 @@ Promise.resolve().then(async () => {
     app: "kubernetes-web-lightclient",
     logger: (message: string) => logger.info(message),
   });
+  // Assigned once the cache is created below; the config watcher re-applies
+  // the freshness window on reload.
+  let kubeCache: KubeCache | null = null;
   watchFile(config.CONFIG_FILE, () => {
     logger.info(`Config updated: ${config.CONFIG_FILE}`);
     config
@@ -66,6 +70,12 @@ Promise.resolve().then(async () => {
       .then(() => {
         StatsDataReconfigure(config);
         StatsDataRecommendationReconfigure(config);
+        RequestQueueReconfigure(
+          config.REQUEST_QUEUE_CONCURRENCY,
+          config.REQUEST_TIMEOUT,
+          config.REQUEST_QUEUE_MAX_LENGTH,
+        );
+        kubeCache?.reconfigure(config.CACHE_TTL, config.CACHE_MAX_AGE);
       })
       .catch((error) => {
         logger.error(`Config reload failed: ${error.message}`, error);
@@ -109,7 +119,7 @@ Promise.resolve().then(async () => {
 
   // Initialize resource cache and remove any Secret list cached unredacted
   // by a previous version.
-  const kubeCache = new KubeCache(
+  kubeCache = new KubeCache(
     config.DATA_DIR,
     config.CACHE_TTL,
     config.CACHE_MAX_AGE,
@@ -131,8 +141,6 @@ Promise.resolve().then(async () => {
   FastifyErrorHandlerRegister(fastify);
 
   CorsRegister(fastify, config.CORS_POLICY_ORIGIN);
-  /* eslint-disable-next-line */
-  fastify.register(require("@fastify/multipart"));
 
   StandardTracerFastifyRegisterHooks(fastify, OTelTracer(), OTelLogger(), {
     ignoreList: ["GET-/api/status", "GET-/api/ready"],
@@ -173,17 +181,7 @@ Promise.resolve().then(async () => {
     prefix: "/",
   });
 
-  fastify.setNotFoundHandler((request, reply) => {
-    if (
-      request.raw.url &&
-      !request.raw.url.startsWith("/api/") &&
-      !path.extname(request.raw.url)
-    ) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (reply as any).sendFile("index.html");
-    }
-    reply.status(404).send({ error: "Not Found" });
-  });
+  RegisterSpaFallback(fastify);
 
   fastify.listen({ port: config.API_PORT, host: "0.0.0.0" }, (err) => {
     if (err) {
