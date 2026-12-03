@@ -20,23 +20,29 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        # fsGroup makes the kubelet hand the PVC to group 1000 with write
+        # access at mount time, so no root chown init container is needed.
+        # OnRootMismatch only recurses on the first attach / ownership change.
         fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       initContainers:
+        # The entrypoint rewrites the PWA manifest and config.json at start,
+        # so the web assets must live on a writable volume. Copy the image's
+        # ~3 MB of static files into an emptyDir once per pod start; the main
+        # container then runs with a read-only root filesystem.
         - image: kubernetes-web-lightclient
-          name: data-permissions
-          command: ["sh", "-c", "chown -R 1000:1000 /data"]
+          name: web-assets
+          command: ["sh", "-c", "cp -a /opt/app/kubernetes-web-lightclient/web/. /web/"]
           securityContext:
-            runAsNonRoot: false
-            runAsUser: 0
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["CHOWN"]
           volumeMounts:
-            - mountPath: /data
-              name: pod-volume
+            - mountPath: /web
+              name: web-assets
       containers:
         - image: kubernetes-web-lightclient
           name: kubernetes-web-lightclient
@@ -48,26 +54,39 @@ spec:
             # reload the configuration without a restart.
             - name: CONFIG_FILE
               value: /config/config.json
+            # kubectl keeps its discovery cache under $HOME; with a read-only
+            # root filesystem it has to point at the writable emptyDir.
+            - name: HOME
+              value: /tmp
+          # Each kubectl execution buffers up to 64 MiB of stdout (maxBuffer in
+          # KubeCtlExecutor), and the list refresh builds gzip+base64 copies on
+          # top of that. The queue allows two concurrent executions, so a large
+          # cluster can briefly hold several hundred MiB: 1Gi limit, 128Mi
+          # request (previously 500Mi/20Mi, too tight on big clusters).
           resources:
             limits:
-              memory: 500Mi
+              memory: 1Gi
               cpu: 1
             requests:
-              memory: 20Mi
+              memory: 128Mi
               cpu: 100m
           volumeMounts:
             - mountPath: /data
               name: pod-volume
             - name: config-volume
               mountPath: /config
+            - mountPath: /opt/app/kubernetes-web-lightclient/web
+              name: web-assets
+            - mountPath: /tmp
+              name: tmp
           imagePullPolicy: Always
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-            # The entrypoint rewrites the web manifest/config at container
-            # start, so the root filesystem cannot be read-only.
-            readOnlyRootFilesystem: false
+            # The web assets and kubectl's HOME are on writable emptyDirs, so
+            # the root filesystem itself can stay read-only.
+            readOnlyRootFilesystem: true
           ports:
             - name: http
               containerPort: 8080
@@ -100,3 +119,9 @@ spec:
         - name: config-volume
           configMap:
             name: kubernetes-web-lightclient-config
+        - name: web-assets
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

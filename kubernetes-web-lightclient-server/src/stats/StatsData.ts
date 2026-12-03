@@ -75,7 +75,7 @@ export function StatsDataReconfigure(config: Config): void {
 }
 
 async function ExecuteInitialCapture(config: Config): Promise<void> {
-  let deadline: NodeJS.Timeout;
+  let deadline: NodeJS.Timeout | undefined;
   const deadlinePromise = new Promise<void>((resolve) => {
     deadline = setTimeout(resolve, STATS_INITIAL_CAPTURE_DEADLINE_MS);
   });

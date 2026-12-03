@@ -2,6 +2,7 @@ import * as fse from "fs-extra";
 import * as path from "path";
 import { randomUUID } from "node:crypto";
 import { OTelLogger } from "../OTelContext";
+import { NormalizeError } from "../ErrorHandling";
 
 const logger = OTelLogger().createModuleLogger("KubeCache");
 
@@ -46,7 +47,7 @@ export class KubeCache {
       fse.ensureDirSync(this.cacheDir);
     } catch (error) {
       logger.error(
-        `Failed to create cache directory: ${error.message}`,
+        `Failed to create cache directory: ${NormalizeError(error).message}`,
         error,
       );
     }
@@ -77,7 +78,7 @@ export class KubeCache {
         }
       }
     } catch (error) {
-      logger.warn(`Failed to read cache for ${type}: ${error.message}`);
+      logger.warn(`Failed to read cache for ${type}: ${NormalizeError(error).message}`);
     }
     return null;
   }
@@ -107,7 +108,7 @@ export class KubeCache {
     } catch (error) {
       // A lost race with another writer is benign; the next refresh rewrites
       // the entry. Log at warn so a persistent failure is still visible.
-      logger.warn(`Failed to save cache for ${type}: ${error.message}`);
+      logger.warn(`Failed to save cache for ${type}: ${NormalizeError(error).message}`);
       try {
         await fse.remove(tmpFilePath);
       } catch {
@@ -166,7 +167,7 @@ export class KubeCache {
       await fse.remove(filePath);
       logger.info(`Cache cleared for ${type}`);
     } catch (error) {
-      logger.warn(`Failed to clear cache for ${type}: ${error.message}`);
+      logger.warn(`Failed to clear cache for ${type}: ${NormalizeError(error).message}`);
     }
   }
 
@@ -176,7 +177,7 @@ export class KubeCache {
       await fse.emptyDir(this.cacheDir);
       logger.info("All cache cleared");
     } catch (error) {
-      logger.error(`Failed to clear all cache: ${error.message}`, error);
+      logger.error(`Failed to clear all cache: ${NormalizeError(error).message}`, error);
     }
   }
 
@@ -197,7 +198,7 @@ export class KubeCache {
           purged.push(path.basename(filePath));
         }
       } catch (error) {
-        logger.warn(`Failed to purge legacy secret cache: ${error.message}`);
+        logger.warn(`Failed to purge legacy secret cache: ${NormalizeError(error).message}`);
       }
     }
     if (purged.length > 0) {

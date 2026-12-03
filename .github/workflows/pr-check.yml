@@ -14,6 +14,7 @@ jobs:
   pr-verify:
     uses: devopsplaybook-io/common-utils/.github/workflows/reusable-pr-verify.yml@main
     with:
+      node_version: '26'
       node_app_directories: '["kubernetes-web-lightclient-server","kubernetes-web-lightclient-web"]'
       audit_enabled: true
     secrets:
@@ -35,6 +36,14 @@ jobs:
           TAG=$(awk '/newTag:/ {print $2; exit}' docs/deployments/kubernetes/kubernetes-web-lightclient/kustomization.yaml)
           echo "package version: ${VERSION}, overlay tag: ${TAG}"
           test "${TAG}" = "${VERSION}"
+
+      - name: Check the README release section matches the package versions
+        run: |
+          VERSION=$(jq -r .version package.json)
+          SERVER_VERSION=$(jq -r .version kubernetes-web-lightclient-server/package.json)
+          EXPECTED="The current release is \`${VERSION}\` (server \`${SERVER_VERSION}\`)"
+          echo "expected release line: ${EXPECTED}"
+          grep -F "${EXPECTED}" README.md
 
       - name: Render kustomize overlays
         run: |

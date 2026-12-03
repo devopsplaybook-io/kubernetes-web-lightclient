@@ -31,6 +31,7 @@ This client is meant to be deployed with Kubernetes. Here is an example YAML fil
 - The service account is bound to the scoped ClusterRole `kubernetes-web-lightclient-role` shipped in [rbac.yaml](docs/deployments/kubernetes/kubernetes-web-lightclient/base/rbac.yaml); adjust its rules as needed.
 - `APPLICATION_TITLE` is an optional name that can be given to the instance.
 - For the Stats page to be fully functional (CPU/memory usage metrics), the [Kubernetes Metrics Server](https://github.com/kubernetes-sigs/metrics-server) must be installed in the cluster.
+- An optional ingress [NetworkPolicy](docs/deployments/kubernetes/kubernetes-web-lightclient/optional/networkpolicy.yaml) is provided; it is not applied by default because ingress-controller labels differ per cluster — adapt the selectors and apply it explicitly. The [deployment hardening notes](docs/deployments/kubernetes/README.md#resource-sizing-and-hardening) cover volume ownership, the read-only root filesystem and memory sizing.
 
 To launch the application in Kubernetes with the default configuration:
 
@@ -50,12 +51,13 @@ kubectl kustomize . | kubectl apply -f -
 
 ## Releases and image tags
 
-The current release is `0.61.0` (server `0.20.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
+The current release is `0.62.0` (server `0.21.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
 
 - Every pull request publishes an immutable build tagged `beta-pr-<n>`, so a change can be tested before it is merged.
-- Merging the pull request promotes the exact tested image digest to the release tags `0.61.0`, `0.61`, `0`, `latest` and `beta`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
+- Merging the pull request promotes the exact tested image digest to the release tags `0.62.0`, `0.62`, `0`, `latest` and `beta`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
 - Pin the full `X.Y.Z` tag in production — the example overlay in `docs/deployments/kubernetes/kubernetes-web-lightclient/kustomization.yaml` does. A pinned deployment never changes silently and reports an unambiguous version. Use `beta` or `latest` only for non-production or explicitly auto-updating environments.
-- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.61.0`.
+- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.62.0`.
+- Follow the [release checklist](docs/RELEASING.md) when cutting a release; the `manifest-verify` CI job fails if this section drifts from the package versions.
 
 ## Configuration
 

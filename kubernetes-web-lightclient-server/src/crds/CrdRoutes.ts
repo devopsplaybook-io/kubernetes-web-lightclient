@@ -117,13 +117,14 @@ export class CrdRoutes {
       }
       let listPreferences: Record<string, ListPreference> | undefined;
       if (hasListPreferences) {
-        listPreferences = ValidateListPreferences(body.listPreferences);
-        if (listPreferences === null) {
+        const validated = ValidateListPreferences(body.listPreferences);
+        if (validated === null) {
           return res.status(400).send({
             error: "Invalid listPreferences payload",
             field: "listPreferences",
           });
         }
+        listPreferences = validated;
       }
       await UserSelectionSave(
         OTelRequestSpan(req),

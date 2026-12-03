@@ -249,7 +249,7 @@ export function NormalizeLabelSelector(selector: unknown): LabelSelectorResult {
  * The raw request strings are never passed through: every accepted payload is
  * re-serialized into a fixed argument shape for the allowed commands.
  */
-export function BuildCommandArgs(payload: CommandPayload): ArgumentBuildResult {
+export function BuildCommandArgs(payload: CommandPayload | null): ArgumentBuildResult {
   if (!payload || typeof payload.command !== "string") {
     return { ok: false, error: "missing or invalid command", field: "command" };
   }
@@ -524,7 +524,7 @@ function IsValidSinceTime(value: unknown): value is string {
  * switches the request to an incremental `--since-time` read: a smaller tail
  * bound plus forced timestamps so the client can keep its cursor.
  */
-export function BuildLogsArgs(payload: LogsPayload): ArgumentBuildResult {
+export function BuildLogsArgs(payload: LogsPayload | null): ArgumentBuildResult {
   if (!payload) {
     return { ok: false, error: "missing request payload", field: "payload" };
   }

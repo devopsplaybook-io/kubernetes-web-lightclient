@@ -4,6 +4,7 @@ import * as path from "path";
 import { Config } from "../Config";
 import { KubeCtlExecutorGetInstance } from "../kubectl/KubeCtlExecutor";
 import { OTelLogger } from "../OTelContext";
+import { NormalizeError } from "../ErrorHandling";
 
 const logger = OTelLogger().createModuleLogger("CrdScanner");
 
@@ -238,7 +239,7 @@ export async function CrdScannerInit(config: Config): Promise<void> {
 
   // Initial CRD scan - run asynchronously so server startup is not blocked
   startScan().catch((error) => {
-    logger.error(`Initial CRD scan failed: ${error.message}`, error);
+    logger.error(`Initial CRD scan failed: ${NormalizeError(error).message}`, error);
   });
 }
 
@@ -316,7 +317,7 @@ async function scanCrds(): Promise<void> {
       `CRD scan complete: ${availableResources.length} total resources (${crdMap.size} CRDs)`,
     );
   } catch (error) {
-    logger.error(`CRD scan failed: ${error.message}`, error);
+    logger.error(`CRD scan failed: ${NormalizeError(error).message}`, error);
     // If we already have data on disk, keep using it
     if (availableResources.length === 0) {
       availableResources = [...BUILT_IN_RESOURCES];
@@ -334,7 +335,7 @@ async function loadFromDisk(): Promise<void> {
       }
     }
   } catch (error) {
-    logger.warn(`Could not load resources from disk: ${error.message}`);
+    logger.warn(`Could not load resources from disk: ${NormalizeError(error).message}`);
   }
 }
 
@@ -343,6 +344,6 @@ async function saveToDisk(): Promise<void> {
     await fse.ensureDir(path.dirname(resourcesFilePath));
     await fse.writeJson(resourcesFilePath, availableResources, { spaces: 2 });
   } catch (error) {
-    logger.error(`Failed to save resources to disk: ${error.message}`, error);
+    logger.error(`Failed to save resources to disk: ${NormalizeError(error).message}`, error);
   }
 }
