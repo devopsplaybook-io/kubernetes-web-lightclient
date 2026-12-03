@@ -24,6 +24,8 @@ vi.mock("~~/services/AuthService", () => ({
 
 import {
   BuildStatsFingerprint,
+  RECOMMENDATION_POLL_INTERVAL_MS,
+  RECOMMENDATION_POLL_MAX_ATTEMPTS,
   StatsApi,
 } from "~~/services/StatsApi";
 
@@ -110,7 +112,8 @@ describe("StatsApi conditional GETs", () => {
 
   it("regenerates a recommendation through the POST endpoint", async () => {
     axiosPost.mockResolvedValue({
-      data: { enabled: true, recommendation: { analysis: "a" } },
+      status: 202,
+      data: { enabled: true, status: "generating" },
     });
 
     const result = await StatsApi.regenerateRecommendation();
@@ -120,7 +123,12 @@ describe("StatsApi conditional GETs", () => {
       {},
       { headers: { Authorization: "Bearer test-token" } },
     );
-    expect(result.recommendation.analysis).toBe("a");
+    expect(result).toEqual({ enabled: true, status: "generating" });
+  });
+
+  it("exports the recommendation polling cadence", () => {
+    expect(RECOMMENDATION_POLL_INTERVAL_MS).toBe(3000);
+    expect(RECOMMENDATION_POLL_MAX_ATTEMPTS).toBe(40);
   });
 });
 

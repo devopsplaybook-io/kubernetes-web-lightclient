@@ -50,12 +50,12 @@ kubectl kustomize . | kubectl apply -f -
 
 ## Releases and image tags
 
-The current release is `0.57.0` (server `0.16.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
+The current release is `0.61.0` (server `0.20.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
 
 - Every pull request publishes an immutable build tagged `beta-pr-<n>`, so a change can be tested before it is merged.
-- Merging the pull request promotes the exact tested image digest to the release tags `0.57.0`, `0.57`, `0`, `latest` and `beta`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
+- Merging the pull request promotes the exact tested image digest to the release tags `0.61.0`, `0.61`, `0`, `latest` and `beta`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
 - Pin the full `X.Y.Z` tag in production — the example overlay in `docs/deployments/kubernetes/kubernetes-web-lightclient/kustomization.yaml` does. A pinned deployment never changes silently and reports an unambiguous version. Use `beta` or `latest` only for non-production or explicitly auto-updating environments.
-- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.57.0`.
+- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.61.0`.
 
 ## Configuration
 
@@ -105,6 +105,7 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | LLM_RECOMMENDATION_INCLUDE_POD_NAMES                    | Include pod names in the summary sent to the LLM provider                                                             | false         | Config file or environment variable |
 | LLM_RECOMMENDATION_TOP_N                                | Number of top nodes and top pod offenders included in the LLM summary                                                | 20            | Config file or environment variable |
 | LLM_RECOMMENDATION_MAX_SUMMARY_CHARS                    | Maximum length of the LLM summary before it is truncated                                                              | 12000         | Config file or environment variable |
+| LLM_REQUEST_TIMEOUT_MS                                  | Outbound timeout (in milliseconds) for the LLM chat completion; `0` disables it                                       | 60000         | Config file or environment variable |
 | NOTIFICATIONS_API                                      | Notifications service API endpoint (e.g. `https://notifications.example.com/api/notifications`)                       | (empty)       | Config file or environment variable |
 | NOTIFICATIONS_TOKEN                                    | Notifications service API token                                                                                       | (empty)       | Config file or environment variable |
 | API_TOKENS_MAX_PER_USER                                | Maximum number of API tokens per user                                                                                 | 100           | Config file or environment variable |
@@ -122,7 +123,9 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | CORS_POLICY_ORIGIN                                     | Comma-separated list of browser origins allowed to call the API. Empty emits no CORS headers (same-origin UI only); `*` allows any origin and is insecure | (empty) | Config file or environment variable |
 | TRUST_PROXY                                            | Trusted proxy peer(s) for `req.ip` (used by rate limiting and audit): `false` (socket peer only), `true` (trust all), or a comma-separated IP/CIDR list such as `10.0.0.0/8`. Numeric hop counts are rejected (fail closed). Read at startup | false | Config file or environment variable |
 
-Changes to the configuration file are applied without restarting the process: stats capture intervals, the request queue settings and the LLM recommendation clients/cron schedule are re-armed when the file is reloaded.
+Changes to the configuration file are applied without restarting the process: stats capture intervals, the request queue settings (`REQUEST_QUEUE_CONCURRENCY`, `REQUEST_TIMEOUT`, `REQUEST_QUEUE_MAX_LENGTH`), the cache freshness window (`CACHE_TTL`/`CACHE_MAX_AGE`) and the LLM recommendation clients/cron schedule are re-armed when the file is reloaded. Intervals below 10 seconds are clamped to 10 seconds with a warning. `API_PORT`, `DATA_DIR`, `CONFIG_FILE`, `DATABASE_*` and `TRUST_PROXY` are read at startup only and still require a restart.
+
+The configuration file is watched, so the ConfigMap must be mounted as a **directory** (as the example deployment does) and `CONFIG_FILE` must point at the file inside it. A `subPath` mount is never updated by kubelet, so the watch would never fire. Kubelet propagation of a ConfigMap update takes up to about a minute.
 
 Cross-device login with a code follows the standard in [`common-utils/docs/login-with-code.md`](https://github.com/devopsplaybook-io/common-utils/blob/main/docs/login-with-code.md). Only `LOGIN_CODE_ENABLED` is needed to turn it on; the other `LOGIN_CODE_*` tuning keys (TTL, rotation, grace, poll interval, attempts, rate limits) keep their documented defaults. Without the flag, both cards stay hidden and the password login is unchanged.
 
@@ -139,11 +142,13 @@ The example deployment mounts a 1 GiB PersistentVolumeClaim at `DATA_DIR` (`/dat
 
 Because the volume contains credentials material and cluster inventory, it must be encrypted at rest (via an encrypted StorageClass or cluster-level disk encryption), its access must be restricted to this workload, and its retention/backup rules must match the sensitivity of the data.
 
-From this release, Secret entries in cached resource listings are redacted before they are written: `data`, `stringData` and the `kubectl.kubernetes.io/last-applied-configuration` annotation are removed, and a legacy unredacted `cache/secret.json` is deleted at startup. The command API applies the same redaction to every `get secret` JSON response, so secrets are never returned through it. Revealing Secret values is a separate, admin-only, audited action: `POST /api/kubectl/command/secret-reveal` (see the Command API section) lists the keys and base64 values of a single Secret in a namespace, records a `kubectl.secret-reveal` audit event, and requires the Kubernetes RBAC rule for secrets plus the `admin` role or `admin` scope.
+From this release, Secret entries in cached resource listings are redacted before they are written: `data`, `stringData` and the `kubectl.kubernetes.io/last-applied-configuration` annotation are removed, and a legacy unredacted Secret cache (`cache/secret.json` and its `cache/secrets.json` alias) is deleted at startup. The command API applies the same redaction to every `get secret` JSON response, so secrets are never returned through it. Revealing Secret values is a separate, admin-only, audited action: `POST /api/kubectl/command/secret-reveal` (see the Command API section) lists the keys and base64 values of a single Secret in a namespace, records a `kubectl.secret-reveal` audit event, and requires the Kubernetes RBAC rule for secrets plus the `admin` role or `admin` scope.
 
 ## Stats API
 
 The stats endpoints (`/api/stats/nodes`, `/api/stats/pod-resources`, `/api/stats/pod-usage`, `/api/stats/recommendation`) support conditional GETs: every `200` response carries an `ETag` and `Cache-Control: private, no-cache`, and a request with a matching `If-None-Match` header is answered with an empty `304 Not Modified` without rebuilding the payload. The web UI polls `/stats/nodes` and `/stats/pod-usage` at the user refresh interval, `/stats/pod-resources` at the `POD_RESOURCES_FETCH_FREQUENCY` cadence (30 minutes) and fetches the LLM recommendation on demand only.
+
+`GET /api/stats/recommendation` returns `{ enabled, generating, recommendation }`, where `generating` is `true` while a generation is in flight. `POST /api/stats/recommendation/regenerate` (admin only) starts a generation in the background and answers immediately with `202 {"enabled":true,"status":"generating"}` (a generation already running answers `429`); clients poll the GET endpoint until `generating` is `false` and the new recommendation appears. The web UI polls every 3 seconds for up to about two minutes. The whole LLM call is bounded by `LLM_REQUEST_TIMEOUT_MS` (default 60 seconds).
 
 The node stats history is downsampled server-side to at most 360 measurements per node, so the payload does not grow with `STATS_RETENTION`. No additional configuration parameter is required.
 
@@ -305,4 +310,4 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 - A configured `JWT_KEY` that is empty, a known weak value (for example `dev`) or shorter than 32 characters now fails startup with a clear log message. Generate a random key with `openssl rand -hex 32` and store it in a Secret, or remove the setting to use the database-managed key.
 - Non-admin users are denied until an admin grants scopes with `PUT /api/users/:id` and body `{"scopes":[...]}`. Users created before the role/scope migration default to the `admin` role and keep full access.
 - Cross-origin browser clients must set `CORS_POLICY_ORIGIN` explicitly; the bundled same-origin UI needs no configuration.
-- If a Postgres deployment is used, `metadata.value` must be `TEXT` (not `INTEGER`) before relying on the database-managed key; otherwise keep an explicit strong `JWT_KEY`.
+- If a Postgres deployment is used, the `metadata.value` column is `TEXT`; existing databases are corrected automatically at startup by the `init-0007.sql` migration. No manual database change is required (the previously documented manual `ALTER TABLE` is harmless for databases where it was already applied). You can still keep an explicit strong `JWT_KEY` instead of the database-managed key.

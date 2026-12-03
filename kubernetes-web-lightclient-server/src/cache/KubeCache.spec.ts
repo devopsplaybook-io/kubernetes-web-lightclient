@@ -33,6 +33,7 @@ import { OTelLogger } from "../OTelContext";
 import { KubeCache } from "./KubeCache";
 
 const mockLogger = OTelLogger().createModuleLogger("test") as unknown as {
+  info: jest.Mock;
   warn: jest.Mock;
   error: jest.Mock;
 };
@@ -185,21 +186,30 @@ describe("KubeCache", () => {
     expect(entry!.data).toBe("cmVkYWN0ZWQ=");
   });
 
-  test("should purge only the legacy secret cache file", async () => {
+  test("should purge both legacy secret cache aliases", async () => {
     await cache.set("pods", "cG9kcw==");
-    const legacySecret = path.join(cache.getCacheDir(), "secret.json");
-    await fse.writeJson(legacySecret, {
-      data: "dW5yZWRhY3RlZA==",
-      cachedAt: new Date().toISOString(),
-      type: "secret",
-    });
+    for (const type of ["secret", "secrets"]) {
+      await fse.writeJson(path.join(cache.getCacheDir(), `${type}.json`), {
+        data: "dW5yZWRhY3RlZA==",
+        cachedAt: new Date().toISOString(),
+        type,
+      });
+    }
 
     await cache.purgeLegacySecretCache();
 
-    expect(await fse.pathExists(legacySecret)).toBe(false);
+    expect(
+      await fse.pathExists(path.join(cache.getCacheDir(), "secret.json")),
+    ).toBe(false);
+    expect(
+      await fse.pathExists(path.join(cache.getCacheDir(), "secrets.json")),
+    ).toBe(false);
     expect(
       await fse.pathExists(path.join(cache.getCacheDir(), "pods.json")),
     ).toBe(true);
+    expect(mockLogger.info).toHaveBeenCalledWith(
+      expect.stringContaining("Purged legacy unredacted secret cache"),
+    );
   });
 
   test("serves repeated gets from memory without re-reading the file", async () => {
@@ -263,6 +273,24 @@ describe("KubeCache", () => {
     expect(shortMax.getMaxAge()).toBe(5000);
     const longMax = new KubeCache(cacheDir, 1000, 60000);
     expect(longMax.getMaxAge()).toBe(60000);
+  });
+
+  test("reconfigure swaps the freshness window and expiry", async () => {
+    cache.reconfigure(60000, 120000);
+    expect(cache.getDefaultTtl()).toBe(60000);
+    expect(cache.getMaxAge()).toBe(120000);
+
+    await cache.set("pods", "ZGF0YQ==");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // Older than the initial 100ms TTL, still inside the new 60s one.
+    expect(await cache.isStale("pods")).toBe(false);
+    expect(cache.isEntryExpired(await cache.get("pods"), 100)).toBe(true);
+    expect(cache.isEntryExpired(await cache.get("pods"))).toBe(false);
+
+    // The maximum age never drops below the TTL.
+    cache.reconfigure(60000, 1000);
+    expect(cache.getDefaultTtl()).toBe(60000);
+    expect(cache.getMaxAge()).toBe(60000);
   });
 
   test("two concurrent writes use distinct temp files and leave no tmp behind", async () => {

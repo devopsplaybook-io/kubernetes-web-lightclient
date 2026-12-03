@@ -7,6 +7,7 @@ import {
   STATS_MAX_POINTS_PER_NODE,
 } from "./StatsDataDownsample";
 import { BuildEtag } from "./StatsEtag";
+import { StatsIntervalMs } from "./StatsInterval";
 import { kubernetesCommand } from "./StatsDataUtils";
 
 let stats: StatsNodeMesurement[] = [];
@@ -83,7 +84,7 @@ export function StatsDataMetricsReconfigure(config: Config): void {
   }
   intervalHandle = setInterval(
     () => StatsDataMetricsRunCapture(config),
-    config.STATS_FETCH_FREQUENCY * 1000,
+    StatsIntervalMs(config.STATS_FETCH_FREQUENCY, "STATS_FETCH_FREQUENCY"),
   );
 }
 

@@ -89,4 +89,17 @@ describe("StatsDataUtils", () => {
     await kubernetesCommand(PODS_ARGS);
     expect(mockExecuteRawCommand).toHaveBeenCalledTimes(2);
   });
+
+  test("clamps a zero fetch frequency to the 10 s TTL", async () => {
+    StatsDataUtilsInit({
+      STATS_FETCH_FREQUENCY: 0,
+    } as unknown as Config);
+    await kubernetesCommand(PODS_ARGS);
+    now += 9_000;
+    await kubernetesCommand(PODS_ARGS);
+    expect(mockExecuteRawCommand).toHaveBeenCalledTimes(1);
+    now += 2_000;
+    await kubernetesCommand(PODS_ARGS);
+    expect(mockExecuteRawCommand).toHaveBeenCalledTimes(2);
+  });
 });

@@ -1,5 +1,6 @@
 import type { Config } from "../Config";
 import { KubeCtlExecutorGetInstance } from "../kubectl/KubeCtlExecutor";
+import { StatsIntervalMs } from "./StatsInterval";
 
 const KUBECTL_TIMEOUT_MS = 20000;
 const PODS_LIST_ARGS = ["get", "pods", "-A", "-o", "json"];
@@ -14,9 +15,10 @@ let podsSnapshot: { promise: Promise<string>; startedAt: number } | null = null;
  * `kubectl get pods`.
  */
 export function StatsDataUtilsInit(config: Config): void {
-  podsSnapshotTtlMs = Math.max(
-    1000,
-    (config.STATS_FETCH_FREQUENCY || 60) * 1000,
+  // Clamped like the capture loop so the TTL mirrors the actual cadence.
+  podsSnapshotTtlMs = StatsIntervalMs(
+    config.STATS_FETCH_FREQUENCY,
+    "STATS_FETCH_FREQUENCY",
   );
   podsSnapshot = null;
 }

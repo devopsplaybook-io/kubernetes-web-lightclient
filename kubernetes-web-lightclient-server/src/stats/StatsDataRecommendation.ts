@@ -77,6 +77,7 @@ function ApplyRecommendationConfig(options: {
     apiKey: config.LLM_API_KEY,
     apiUrl: config.LLM_API_URL,
     model: config.LLM_MODEL,
+    timeoutMs: config.LLM_REQUEST_TIMEOUT_MS,
     logger,
   });
   notificationsClient = new NotificationsClient({

@@ -11,6 +11,11 @@ import Config from "~~/services/Config.ts";
 // minutes by default (POD_RESOURCES_FETCH_FREQUENCY).
 export const POD_RESOURCES_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 
+// Regeneration runs in the background on the server (202 + `generating` flag
+// in the GET payload), so the UI polls it until the flag clears.
+export const RECOMMENDATION_POLL_INTERVAL_MS = 3000;
+export const RECOMMENDATION_POLL_MAX_ATTEMPTS = 40;
+
 export interface ConditionalResult<T> {
   notModified: boolean;
   etag: string | null;
@@ -31,7 +36,13 @@ export interface PodUsagePayload {
 
 export interface RecommendationPayload {
   enabled: boolean;
+  generating?: boolean;
   recommendation: any | null;
+}
+
+export interface RecommendationRegeneratePayload {
+  enabled: boolean;
+  status?: string;
 }
 
 async function conditionalGet<T>(
@@ -79,14 +90,14 @@ async function getRecommendation(etag: string | null) {
   return conditionalGet<RecommendationPayload>("/stats/recommendation", etag);
 }
 
-async function regenerateRecommendation() {
+async function regenerateRecommendation(): Promise<RecommendationRegeneratePayload> {
   const config = await Config.get();
   const response = await axios.post(
     `${config.SERVER_URL}/stats/recommendation/regenerate`,
     {},
     await AuthService.getAuthHeader(),
   );
-  return response.data as RecommendationPayload;
+  return response.data as RecommendationRegeneratePayload;
 }
 
 export const StatsApi = {

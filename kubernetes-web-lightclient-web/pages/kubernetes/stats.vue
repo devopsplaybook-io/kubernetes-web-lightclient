@@ -197,6 +197,8 @@ import { CurrentUserStore } from "~~/stores/CurrentUserStore";
 import {
   BuildStatsFingerprint,
   POD_RESOURCES_REFRESH_INTERVAL_MS,
+  RECOMMENDATION_POLL_INTERVAL_MS,
+  RECOMMENDATION_POLL_MAX_ATTEMPTS,
   StatsApi,
 } from "~~/services/StatsApi";
 import { renderSafeMarkdown } from "~~/services/MarkdownService";
@@ -217,6 +219,7 @@ export default {
       recommendationEnabled: false,
       recommendation: null,
       regenerating: false,
+      disposed: false,
       refreshIntervalId: null,
       podResourcesIntervalId: null,
       refreshIntervalValue: RefreshIntervalService.get(),
@@ -370,6 +373,7 @@ export default {
     this.startPolling();
   },
   beforeUnmount() {
+    this.disposed = true;
     if (this.themeObserver) {
       this.themeObserver.disconnect();
     }
@@ -492,11 +496,32 @@ export default {
     async regenerateRecommendation() {
       this.regenerating = true;
       try {
-        const data = await StatsApi.regenerateRecommendation();
-        this.recommendation = data?.recommendation || null;
-        // The cached recommendation changed: drop the etag so the next GET
-        // fetches the new payload instead of answering 304.
+        // The server answers 202 and generates in the background; poll the
+        // GET endpoint until the `generating` flag clears.
+        await StatsApi.regenerateRecommendation();
+        // The cached recommendation may change: drop the etag so the first
+        // poll fetches the payload instead of answering 304.
         this.recommendationEtag = null;
+        for (let attempt = 0; attempt < RECOMMENDATION_POLL_MAX_ATTEMPTS; attempt++) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, RECOMMENDATION_POLL_INTERVAL_MS),
+          );
+          if (this.disposed) {
+            return;
+          }
+          const result = await StatsApi.getRecommendation(
+            this.recommendationEtag,
+          );
+          this.recommendationEtag = result.etag || this.recommendationEtag;
+          if (result.notModified) {
+            continue;
+          }
+          this.recommendationEnabled = result.data?.enabled === true;
+          this.recommendation = result.data?.recommendation || null;
+          if (result.data?.generating === false) {
+            break;
+          }
+        }
       } catch (error) {
         if (!this.handleAccessError(error)) {
           handleError(error);

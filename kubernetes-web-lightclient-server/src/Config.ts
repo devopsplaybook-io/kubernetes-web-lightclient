@@ -107,6 +107,9 @@ export class Config extends ConfigBase {
   public LLM_RECOMMENDATION_INCLUDE_POD_NAMES = false;
   public LLM_RECOMMENDATION_TOP_N = 20;
   public LLM_RECOMMENDATION_MAX_SUMMARY_CHARS = 12000;
+  // Outbound timeout for the LLM chat completion, in milliseconds. `0`
+  // disables the timeout (the client default is used).
+  public LLM_REQUEST_TIMEOUT_MS = 60000;
 
   // Notifications
   public NOTIFICATIONS_API = "";
@@ -161,6 +164,7 @@ export class Config extends ConfigBase {
     this.addConfigField({ field: "LLM_RECOMMENDATION_INCLUDE_POD_NAMES" });
     this.addConfigField({ field: "LLM_RECOMMENDATION_TOP_N" });
     this.addConfigField({ field: "LLM_RECOMMENDATION_MAX_SUMMARY_CHARS" });
+    this.addConfigField({ field: "LLM_REQUEST_TIMEOUT_MS" });
     this.addConfigField({ field: "NOTIFICATIONS_API" });
     this.addConfigField({ field: "NOTIFICATIONS_TOKEN", sensitive: true });
     this.addConfigField({ field: "JWT_VALIDITY_DURATION" });

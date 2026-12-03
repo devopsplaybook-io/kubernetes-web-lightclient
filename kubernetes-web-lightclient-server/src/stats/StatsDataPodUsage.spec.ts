@@ -290,6 +290,22 @@ describe("StatsDataPodUsage", () => {
     expect(jest.getTimerCount()).toBe(1);
   });
 
+  test("clamps a zero fetch frequency to 10 seconds and warns", () => {
+    const setIntervalSpy = jest.spyOn(global, "setInterval");
+    StatsDataPodUsageReconfigure({
+      DATA_DIR: "/tmp/test-data",
+      POD_RESOURCES_FETCH_FREQUENCY: 0,
+    } as unknown as Config);
+
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(
+      expect.any(Function),
+      10000,
+    );
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("POD_RESOURCES_FETCH_FREQUENCY=0"),
+    );
+  });
+
   test("starts empty when the persisted file is corrupt or unreadable", async () => {
     (fse.pathExists as jest.Mock).mockResolvedValue(true);
 

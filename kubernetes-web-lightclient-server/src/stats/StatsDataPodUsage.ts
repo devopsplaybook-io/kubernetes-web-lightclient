@@ -6,6 +6,7 @@ import { PodResourceMeasurement } from "../model/PodResourceMeasurement";
 import { PodUsageStats } from "../model/PodUsageStats";
 import { OTelLogger, OTelMeter, OTelTracer } from "../OTelContext";
 import { BuildEtag } from "./StatsEtag";
+import { StatsIntervalMs } from "./StatsInterval";
 import { kubernetesCommand } from "./StatsDataUtils";
 
 let podResources: PodResourceMeasurement[] = [];
@@ -79,7 +80,10 @@ export function StatsDataPodUsageReconfigure(config: Config): void {
   }
   intervalHandle = setInterval(
     () => StatsDataPodUsageRunCapture(config),
-    config.POD_RESOURCES_FETCH_FREQUENCY * 1000,
+    StatsIntervalMs(
+      config.POD_RESOURCES_FETCH_FREQUENCY,
+      "POD_RESOURCES_FETCH_FREQUENCY",
+    ),
   );
 }
 

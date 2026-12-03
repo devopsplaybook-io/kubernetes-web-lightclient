@@ -181,20 +181,39 @@ export class KubeCache {
   }
 
   /**
-   * Remove a Secret cache file written before redaction existed. Runs once at
-   * startup so no unredacted Secret manifest is left at rest.
+   * Remove Secret cache files written before redaction existed. Runs once at
+   * startup so no unredacted Secret manifest is left at rest. Both type
+   * aliases (`secret` and `secrets`) are accepted by the cache, so both files
+   * are purged.
    */
   public async purgeLegacySecretCache(): Promise<void> {
-    const filePath = this.getCacheFilePath("secret");
-    this.memory.delete("secret");
-    try {
-      if (await fse.pathExists(filePath)) {
-        await fse.remove(filePath);
-        logger.info("Purged legacy unredacted secret cache (cache/secret.json)");
+    const purged: string[] = [];
+    for (const type of ["secret", "secrets"]) {
+      const filePath = this.getCacheFilePath(type);
+      this.memory.delete(type);
+      try {
+        if (await fse.pathExists(filePath)) {
+          await fse.remove(filePath);
+          purged.push(path.basename(filePath));
+        }
+      } catch (error) {
+        logger.warn(`Failed to purge legacy secret cache: ${error.message}`);
       }
-    } catch (error) {
-      logger.warn(`Failed to purge legacy secret cache: ${error.message}`);
     }
+    if (purged.length > 0) {
+      logger.info(
+        `Purged legacy unredacted secret cache (cache/${purged.join(", cache/")})`,
+      );
+    }
+  }
+
+  /**
+   * Apply a new freshness window at runtime (config reload). The maximum age
+   * never drops below the TTL so a fresh entry is never already expired.
+   */
+  public reconfigure(defaultTtl: number, maxAge: number = DEFAULT_MAX_AGE_MS): void {
+    this.defaultTtl = defaultTtl;
+    this.maxAge = Math.max(maxAge, defaultTtl);
   }
 
   public getCacheDir(): string {

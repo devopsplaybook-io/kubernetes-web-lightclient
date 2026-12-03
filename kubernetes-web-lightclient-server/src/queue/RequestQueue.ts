@@ -253,6 +253,20 @@ export class RequestQueue {
     this.maxConcurrency = concurrency;
     this.processQueue();
   }
+
+  public setDefaultTimeout(timeout: number): void {
+    // Applies to requests enqueued from now on; in-flight requests keep the
+    // timeout they were accepted with.
+    this.defaultTimeout = timeout;
+  }
+
+  public setMaxQueueLength(maxQueueLength: number): void {
+    this.maxQueueLength = maxQueueLength;
+  }
+
+  public getDefaultTimeout(): number {
+    return this.defaultTimeout;
+  }
 }
 
 // Singleton instance
@@ -271,5 +285,25 @@ export function RequestQueueInit(
   maxQueueLength: number = 20,
 ): RequestQueue {
   instance = new RequestQueue(maxConcurrency, defaultTimeout, maxQueueLength);
+  return instance;
+}
+
+/**
+ * Apply new queue settings. When a singleton already exists it is mutated in
+ * place so every holder (e.g. the kubectl executor) keeps using it; otherwise
+ * a new queue is created. Requests already queued keep the timeout they were
+ * accepted with.
+ */
+export function RequestQueueReconfigure(
+  maxConcurrency: number,
+  defaultTimeout: number,
+  maxQueueLength: number = 20,
+): RequestQueue {
+  if (!instance) {
+    return RequestQueueInit(maxConcurrency, defaultTimeout, maxQueueLength);
+  }
+  instance.setMaxConcurrency(maxConcurrency);
+  instance.setDefaultTimeout(defaultTimeout);
+  instance.setMaxQueueLength(maxQueueLength);
   return instance;
 }
