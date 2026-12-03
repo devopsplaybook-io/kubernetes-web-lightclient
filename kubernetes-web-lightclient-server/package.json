@@ -1,8 +1,11 @@
 {
   "name": "kubernetes-web-lightclient-server",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "author": "",
   "license": "MIT",
+  "engines": {
+    "node": ">=26.0.0"
+  },
   "scripts": {
     "//": "-------------------------------------------------------------------",
     "build": "tsc && tsc -p tsconfig.spec.json --noEmit",

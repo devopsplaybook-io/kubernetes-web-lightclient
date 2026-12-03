@@ -8,6 +8,7 @@ import * as path from "path";
 import { Config } from "../Config";
 import { CrdScannerGetBuiltinResources } from "./CrdScanner";
 import { OTelLogger } from "../OTelContext";
+import { NormalizeError } from "../ErrorHandling";
 
 const logger = OTelLogger().createModuleLogger("UserResourceSelections");
 
@@ -275,7 +276,7 @@ export async function UserSelectionsDataInit(config: Config): Promise<void> {
       );
       imported++;
     } catch (error) {
-      logger.warn(`Could not import selections file ${file}: ${error.message}`);
+      logger.warn(`Could not import selections file ${file}: ${NormalizeError(error).message}`);
     }
   }
   logger.info(`${imported} selections imported`);

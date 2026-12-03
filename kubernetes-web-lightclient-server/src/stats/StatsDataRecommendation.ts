@@ -11,6 +11,7 @@ import { Config } from "../Config";
 import { PodResourceMeasurement } from "../model/PodResourceMeasurement";
 import { StatsNodeMesurement } from "../model/StatsNodeMesurement";
 import { OTelLogger, OTelTracer } from "../OTelContext";
+import { NormalizeError } from "../ErrorHandling";
 import { PodResourcesGet, StatsDataGet, kubernetesCommand } from "./StatsData";
 import {
   ParseCpuToMillicores,
@@ -226,7 +227,7 @@ async function ExecuteRecommendationGeneration(): Promise<void> {
         generationSucceeded = true;
       }
     } catch (error) {
-      logger.error(`LLM API call failed: ${error.message}`, error, span);
+      logger.error(`LLM API call failed: ${NormalizeError(error).message}`, error, span);
     }
 
     // Only a successful, non-empty generation replaces the cached
@@ -253,13 +254,13 @@ async function ExecuteRecommendationGeneration(): Promise<void> {
       await NotificationSendRecommendation(cachedRecommendation);
     } catch (error) {
       logger.error(
-        `Failed to send recommendation notification: ${error.message}`,
+        `Failed to send recommendation notification: ${NormalizeError(error).message}`,
         error,
         span,
       );
     }
   } catch (error) {
-    logger.error(`Failed to generate recommendation: ${error.message}`, error, span);
+    logger.error(`Failed to generate recommendation: ${NormalizeError(error).message}`, error, span);
   } finally {
     span.end();
   }
@@ -577,7 +578,7 @@ async function GetPodStatuses(): Promise<Map<string, PodStatusInfo>> {
       });
     }
   } catch (error) {
-    logger.error(`Failed to get pod statuses: ${error.message}`, error);
+    logger.error(`Failed to get pod statuses: ${NormalizeError(error).message}`, error);
   }
   return podStatuses;
 }

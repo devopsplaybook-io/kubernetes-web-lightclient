@@ -3,12 +3,17 @@
 SERVICE_DIR="$( cd "$( dirname "$0" )" && pwd )"
 cd "${SERVICE_DIR}"
 
-if [ ! -d bin ]; then
+TRAEFIK_VERSION="v3.8.0"
+TRAEFIK_TARBALL="traefik_${TRAEFIK_VERSION}_linux_amd64.tar.gz"
+
+# Re-download when the local binary is missing or stale, so developers with an
+# existing bin/ directory pick up the pinned Traefik major automatically.
+if ! ./bin/traefik version 2>/dev/null | grep -q "Version:[[:space:]]*${TRAEFIK_VERSION#v}"; then
     mkdir -p bin
     cd bin
-    wget https://github.com/traefik/traefik/releases/download/v2.9.6/traefik_v2.9.6_linux_amd64.tar.gz
-    echo "9aabb29a10ac051161fe286cdaa5c336073f08f2298fb994dc4f0a5328e21f2f  traefik_v2.9.6_linux_amd64.tar.gz" | sha256sum -c - || exit 1
-    tar -xzf traefik_v2.9.6_linux_amd64.tar.gz
+    wget -q -O "${TRAEFIK_TARBALL}" "https://github.com/traefik/traefik/releases/download/${TRAEFIK_VERSION}/${TRAEFIK_TARBALL}"
+    echo "266f4b02a3c9d16880c6d913053c6358df8163e296b6f0899ed4544d0a742bd6  ${TRAEFIK_TARBALL}" | sha256sum -c - || exit 1
+    tar -xzf "${TRAEFIK_TARBALL}"
     cd ..
 fi
 

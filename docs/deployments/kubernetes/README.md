@@ -44,3 +44,12 @@ kubectl apply -f docs/deployments/kubernetes/kubernetes-web-lightclient/optional
 ```
 
 The policy does not restrict egress, so the app keeps reaching the Kubernetes API server and, when enabled, the external LLM provider.
+
+## Resource sizing and hardening
+
+The base [deployment.yaml](kubernetes-web-lightclient/base/deployment.yaml) applies a few hardening choices that are worth understanding before you tune them:
+
+- **Volume ownership (`fsGroup`)**. The pod sets `fsGroup: 1000` with `fsGroupChangePolicy: OnRootMismatch`, so the kubelet grants group `1000` write access to the `/data` PVC at mount time and only recurses when the root ownership differs. This replaces the previous root `chown -R 1000:1000 /data` init container, which ran on every pod start and scaled with the volume size. If your storage class cannot apply `fsGroup` (for example NFS with `root_squash`), run a one-off `chown` job instead of restoring the root init container.
+- **Read-only root filesystem**. The main container runs with `readOnlyRootFilesystem: true`. The entrypoint rewrites the PWA manifest and `config.json` at start, so a `web-assets` init container copies the image's static files into a `64Mi` `emptyDir` mounted at `/opt/app/kubernetes-web-lightclient/web`; `HOME=/tmp` points kubectl's discovery cache at another `64Mi` `emptyDir`. If a future change needs another writable path, add an `emptyDir` for it rather than disabling the read-only root.
+- **Memory**. Each kubectl execution buffers up to 64 MiB of stdout (`maxBuffer` in `KubeCtlExecutor`), and the list refresh builds gzip+base64 copies on top of that; with two concurrent executions the process can briefly hold several hundred MiB. The base sets requests `128Mi` and limits `1Gi` (previously `20Mi`/`500Mi`, tight on large clusters). Size up the limit for very large clusters.
+- **NetworkPolicy**. [optional/networkpolicy.yaml](kubernetes-web-lightclient/optional/networkpolicy.yaml) restricts ingress to TCP 8080 from the ingress controller. It stays opt-in because ingress-controller labels differ per cluster — adapt the selectors and apply it explicitly.
