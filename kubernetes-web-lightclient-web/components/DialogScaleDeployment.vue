@@ -1,17 +1,17 @@
 <template>
   <Teleport to="body">
-    <dialog id="dialog-scale-deployment" open>
+    <dialog id="dialog-scale-deployment" class="app-dialog" open>
       <article>
         <header>
+          Scale Deployment: {{ deploymentName }}
           <a
             href="#close"
             aria-label="Close"
             class="close"
             v-on:click.prevent="clickClose()"
           ></a>
-          Scale Deployment: {{ deploymentName }}
         </header>
-        <div>
+        <div class="dialog-body">
           <p>
             Namespace: <strong>{{ namespace }}</strong>
           </p>
@@ -69,9 +69,6 @@ export default {
 </script>
 
 <style scoped>
-#dialog-scale-deployment article {
-  min-width: 400px;
-}
 #dialog-scale-deployment label {
   font-size: 1em;
 }

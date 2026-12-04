@@ -1,21 +1,23 @@
 <template>
   <Teleport to="body">
-    <dialog id="dialog-api-token-created" open>
+    <dialog id="dialog-api-token-created" class="app-dialog" open>
       <article>
         <header>
+          API Token Created
           <a
             href="#close"
             aria-label="Close"
             class="close"
             v-on:click.prevent="onClose()"
           ></a>
-          API Token Created
         </header>
-        <p>
-          For security it is shown <strong>only once</strong> and cannot be
-          retrieved afterwards.
-        </p>
-        <pre class="api-token-value">{{ token }}</pre>
+        <div class="dialog-body">
+          <p>
+            For security it is shown <strong>only once</strong> and cannot be
+            retrieved afterwards.
+          </p>
+          <pre class="api-token-value">{{ token }}</pre>
+        </div>
         <footer>
           <button class="secondary" v-on:click="copyToken()">
             Copy Token
@@ -58,10 +60,6 @@ export default {
 </script>
 
 <style scoped>
-#dialog-api-token-created article {
-  min-width: 400px;
-  max-width: 600px;
-}
 #dialog-api-token-created p {
   font-size: 1em;
   margin: 1em 0;

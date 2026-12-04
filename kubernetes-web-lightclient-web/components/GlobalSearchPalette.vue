@@ -3,6 +3,7 @@
     <dialog
       v-if="open"
       id="command-palette"
+      class="app-dialog"
       open
       role="dialog"
       aria-modal="true"
@@ -20,68 +21,72 @@
             v-on:click.prevent="close()"
           ></a>
         </header>
-        <div class="palette-input">
-          <i class="bi bi-search" aria-hidden="true"></i>
-          <input
-            ref="input"
-            v-model="query"
-            type="search"
-            placeholder="Search name, namespace, label, image, node or IP"
-            aria-label="Search all resource types"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-controls="palette-results"
-            :aria-expanded="'true'"
-            :aria-activedescendant="activeOptionId"
-            v-on:input="onInput"
-            v-on:keydown="onInputKeydown"
-          />
-        </div>
-        <p v-if="!trimmedQuery" class="palette-state">
-          Search across {{ searchableTypes.length }} resource type(s).
-        </p>
-        <div
-          v-else-if="groups.length === 0 && !loading"
-          class="palette-state"
-        >
-          No matching objects.
-        </div>
-        <div id="palette-results" class="palette-results" role="listbox">
-          <section
-            v-for="group in groups"
-            :key="group.typeId"
-            class="palette-group"
+        <div class="dialog-body palette-body">
+          <div class="palette-input">
+            <i class="bi bi-search" aria-hidden="true"></i>
+            <input
+              ref="input"
+              v-model="query"
+              type="search"
+              placeholder="Search name, namespace, label, image, node or IP"
+              aria-label="Search all resource types"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-controls="palette-results"
+              :aria-expanded="'true'"
+              :aria-activedescendant="activeOptionId"
+              v-on:input="onInput"
+              v-on:keydown="onInputKeydown"
+            />
+          </div>
+          <p v-if="!trimmedQuery" class="palette-state">
+            Search across {{ searchableTypes.length }} resource type(s).
+          </p>
+          <div
+            v-else-if="groups.length === 0 && !loading"
+            class="palette-state"
           >
-            <h3>
-              {{ group.typeName }}
-              <small>{{ group.total }}</small>
-            </h3>
-            <button
-              v-for="item in group.items"
-              :id="optionId(flatItems.indexOf(item))"
-              :key="`${item.typeId}/${item.namespace}/${item.name}`"
-              type="button"
-              role="option"
-              class="palette-row"
-              :class="{ active: flatItems.indexOf(item) === activeIndex }"
-              :aria-selected="flatItems.indexOf(item) === activeIndex"
-              v-on:click="openDetails(item)"
-              v-on:mouseenter="activeIndex = flatItems.indexOf(item)"
+            No matching objects.
+          </div>
+          <div id="palette-results" class="palette-results" role="listbox">
+            <section
+              v-for="group in groups"
+              :key="group.typeId"
+              class="palette-group"
             >
-              <span class="palette-name">{{ item.name }}</span>
-              <span v-if="item.namespace" class="palette-namespace">{{
-                item.namespace
-              }}</span>
-              <span class="palette-status">{{ item.statusText }}</span>
-              <span class="palette-reason">{{ reasonLabel(item.reason) }}</span>
-              <i
-                class="bi bi-list-ul"
-                title="Open the filtered list"
-                aria-label="Open the filtered list"
-                v-on:click.stop="openList(item)"
-              ></i>
-            </button>
-          </section>
+              <h3>
+                {{ group.typeName }}
+                <small>{{ group.total }}</small>
+              </h3>
+              <button
+                v-for="item in group.items"
+                :id="optionId(flatItems.indexOf(item))"
+                :key="`${item.typeId}/${item.namespace}/${item.name}`"
+                type="button"
+                role="option"
+                class="palette-row"
+                :class="{ active: flatItems.indexOf(item) === activeIndex }"
+                :aria-selected="flatItems.indexOf(item) === activeIndex"
+                v-on:click="openDetails(item)"
+                v-on:mouseenter="activeIndex = flatItems.indexOf(item)"
+              >
+                <span class="palette-name">{{ item.name }}</span>
+                <span v-if="item.namespace" class="palette-namespace">{{
+                  item.namespace
+                }}</span>
+                <span class="palette-status">{{ item.statusText }}</span>
+                <span class="palette-reason">{{
+                  reasonLabel(item.reason)
+                }}</span>
+                <i
+                  class="bi bi-list-ul"
+                  title="Open the filtered list"
+                  aria-label="Open the filtered list"
+                  v-on:click.stop="openList(item)"
+                ></i>
+              </button>
+            </section>
+          </div>
         </div>
         <footer class="palette-footer">
           <span v-if="loading" class="palette-loading">Loading…</span>
@@ -453,22 +458,13 @@ export default {
 
 <style scoped>
 #command-palette {
-  padding-top: 10vh;
+  --dialog-width: 45rem;
 }
-#command-palette article {
-  width: min(720px, 94vw);
-  max-height: 80dvh;
-  display: grid;
-  grid-template-rows: auto auto auto 1fr auto;
-  margin: 0 auto;
+.palette-body {
+  display: flex;
+  flex-direction: column;
   padding: 0;
-}
-#command-palette header {
-  margin: 0;
-  padding: 0.75rem 1rem;
-}
-#command-palette header .close {
-  margin-left: 0.5rem;
+  overflow: hidden;
 }
 .palette-shortcut {
   margin-left: 0.75rem;
@@ -480,23 +476,31 @@ export default {
 }
 .palette-input {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--pico-muted-border-color, #ccc);
 }
-.palette-input input {
+/* The app draws its own leading icon: drop Pico's reserved space and
+   background icon so the placeholder is not covered by a second one. */
+#command-palette .palette-input input[type="search"] {
   margin: 0;
+  padding: 0;
   border: none;
+  border-radius: 0;
   box-shadow: none;
-  padding-left: 0;
+  background-color: transparent;
+  background-image: none;
 }
 .palette-state {
+  flex: 0 0 auto;
   margin: 0;
   padding: 1rem;
   opacity: 0.7;
 }
 .palette-results {
+  flex: 1 1 auto;
   overflow-y: auto;
   min-height: 0;
   padding: 0.25rem 0;
@@ -555,12 +559,7 @@ export default {
   cursor: pointer;
 }
 .palette-footer {
-  display: flex;
-  flex-wrap: wrap;
   gap: 0.75rem;
-  align-items: center;
-  padding: 0.5rem 1rem;
-  border-top: 1px solid var(--pico-muted-border-color, #ccc);
   font-size: 0.8em;
 }
 .palette-help {
@@ -568,10 +567,6 @@ export default {
   opacity: 0.7;
 }
 @media (max-width: 640px) {
-  #command-palette article {
-    width: 100vw;
-    max-height: 90dvh;
-  }
   .palette-row {
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
   }

@@ -36,26 +36,20 @@ provide(CommonWebThemeKey, useTheme());
 
 /* Layout */
 
-header {
+#page-layout > header {
   height: auto;
   min-height: var(--header-height, 4rem);
-}
-
-main {
-  padding: 0.5em;
-}
-
-header {
   padding: 0;
 }
 
-main {
+#page-layout > main {
   grid-column: 1;
   grid-row: 2;
   overflow-x: hidden;
   overflow-y: auto;
   width: 100%;
   height: auto;
+  padding: 0.5em;
 }
 
 #page-alert-messages {
