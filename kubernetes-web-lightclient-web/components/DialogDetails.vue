@@ -1,14 +1,8 @@
 <template>
   <Teleport to="body">
-    <dialog id="dialog-details" open>
+    <dialog id="dialog-details" class="app-dialog" open>
       <article>
         <header>
-          <a
-            href="#close"
-            aria-label="Close"
-            class="close"
-            v-on:click.prevent="clickClose()"
-          ></a>
           <a
             v-if="backStack.length > 0"
             href="#"
@@ -17,60 +11,68 @@
             >← Back</a
           >
           {{ headerTitle }}
+          <a
+            href="#close"
+            aria-label="Close"
+            class="close"
+            v-on:click.prevent="clickClose()"
+          ></a>
         </header>
-        <section class="details-tabs" role="tablist">
-          <button
-            class="details-tab"
-            :class="{ active: activeTab === 'describe' }"
-            role="tab"
-            :aria-selected="activeTab === 'describe'"
-            v-on:click="selectTab('describe')"
-          >
-            Describe
-          </button>
-          <button
-            class="details-tab"
-            :class="{ active: activeTab === 'yaml' }"
-            role="tab"
-            :aria-selected="activeTab === 'yaml'"
-            v-on:click="selectTab('yaml')"
-          >
-            YAML
-          </button>
-          <button
-            class="details-tab"
-            :class="{ active: activeTab === 'related' }"
-            role="tab"
-            :aria-selected="activeTab === 'related'"
-            v-on:click="selectTab('related')"
-          >
-            Related
-          </button>
-          <span v-if="activeTab !== 'related'" class="actions"
-            ><i
-              class="bi bi-clipboard"
-              title="Copy"
-              v-on:click="copyText()"
-            ></i
-          ></span>
-        </section>
-        <pre v-if="activeTab !== 'related'" id="dialog-details-text">{{
-          activeText
-        }}</pre>
-        <RelatedTab
-          v-else
-          :result="relatedResult"
-          :object-type="currentObjectType"
-          :object-name="currentObjectName"
-          :object-namespace="currentNamespace"
-          :kind="relatedResult.kind || currentTypeName"
-          :loading="relatedLoading"
-          :error="relatedError"
-          v-on:navigate="onNavigate"
-          v-on:openEvents="openEvents()"
-          v-on:openWorkload="openWorkload"
-          v-on:retry="fetchRelated(true)"
-        />
+        <div class="dialog-body details-body">
+          <section class="details-tabs" role="tablist">
+            <button
+              class="details-tab"
+              :class="{ active: activeTab === 'describe' }"
+              role="tab"
+              :aria-selected="activeTab === 'describe'"
+              v-on:click="selectTab('describe')"
+            >
+              Describe
+            </button>
+            <button
+              class="details-tab"
+              :class="{ active: activeTab === 'yaml' }"
+              role="tab"
+              :aria-selected="activeTab === 'yaml'"
+              v-on:click="selectTab('yaml')"
+            >
+              YAML
+            </button>
+            <button
+              class="details-tab"
+              :class="{ active: activeTab === 'related' }"
+              role="tab"
+              :aria-selected="activeTab === 'related'"
+              v-on:click="selectTab('related')"
+            >
+              Related
+            </button>
+            <span v-if="activeTab !== 'related'" class="actions"
+              ><i
+                class="bi bi-clipboard"
+                title="Copy"
+                v-on:click="copyText()"
+              ></i
+            ></span>
+          </section>
+          <pre v-if="activeTab !== 'related'" id="dialog-details-text">{{
+            activeText
+          }}</pre>
+          <RelatedTab
+            v-else
+            :result="relatedResult"
+            :object-type="currentObjectType"
+            :object-name="currentObjectName"
+            :object-namespace="currentNamespace"
+            :kind="relatedResult.kind || currentTypeName"
+            :loading="relatedLoading"
+            :error="relatedError"
+            v-on:navigate="onNavigate"
+            v-on:openEvents="openEvents()"
+            v-on:openWorkload="openWorkload"
+            v-on:retry="fetchRelated(true)"
+          />
+        </div>
       </article>
     </dialog>
   </Teleport>
@@ -360,14 +362,20 @@ export default {
 </script>
 
 <style scoped>
-#dialog-details article {
-  min-width: 90dvw;
-  height: 90dvh;
+#dialog-details {
+  --dialog-width: 90dvw;
+  --dialog-height: 90dvh;
+}
+.details-body {
   display: grid;
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto 1fr;
+  padding: 0.75rem 1rem;
+  overflow: hidden;
 }
 #dialog-details-text {
   overflow: auto;
+  min-height: 0;
+  margin: 0;
 }
 #dialog-details .details-tabs {
   display: flex;
@@ -400,7 +408,6 @@ export default {
   cursor: pointer;
 }
 #dialog-details .details-back {
-  margin-right: 0.75rem;
   font-size: 0.8em;
 }
 </style>

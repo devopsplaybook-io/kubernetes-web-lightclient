@@ -1,17 +1,19 @@
 <template>
   <Teleport to="body">
-    <dialog id="dialog-alert" open>
+    <dialog id="dialog-alert" class="app-dialog" open>
       <article>
         <header>
+          {{ title }}
           <a
             href="#close"
             aria-label="Close"
             class="close"
             v-on:click.prevent="onClose()"
           ></a>
-          {{ title }}
         </header>
-        <p>{{ message }}</p>
+        <div class="dialog-body">
+          <p>{{ message }}</p>
+        </div>
         <footer>
           <button v-on:click="onClose()">OK</button>
         </footer>
@@ -45,10 +47,6 @@ export default {
 </script>
 
 <style scoped>
-#dialog-alert article {
-  min-width: 400px;
-  max-width: 600px;
-}
 #dialog-alert p {
   font-size: 1em;
   margin: 1em 0;

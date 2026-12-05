@@ -1,199 +1,201 @@
 <template>
   <Teleport to="body">
-    <dialog id="dialog-details-logs" open>
+    <dialog id="dialog-details-logs" class="app-dialog" open>
       <article>
         <header>
+          {{ headerText }}
           <a
             href="#close"
             aria-label="Close"
             class="close"
             v-on:click.prevent="clickClose()"
           ></a>
-          {{ headerText }}
         </header>
-        <section class="log-controls-primary">
-          <div class="log-controls-row">
-            <select v-model="logTime" @change="fetchLogs()">
-              <option value="all">All</option>
-              <option value="10m">Last 10min</option>
-              <option value="1h">Last 1h</option>
-              <option value="24h">Last 1 day</option>
-            </select>
-            <span class="actions"
-              ><i
-                class="bi bi-clipboard"
-                title="Copy logs"
-                v-on:click="copyLogs()"
-              ></i
-              ><i
-                class="bi bi-download"
-                title="Download logs"
-                v-on:click="downloadLogs()"
-              ></i
-              ><i class="bi bi-arrow-clockwise" v-on:click="fetchLogs()"></i
-            ></span>
-          </div>
-          <a
-            href="#"
-            class="advanced-toggle"
-            v-on:click.prevent="showAdvancedOptions = !showAdvancedOptions"
-          >
-            <i
-              :class="
-                showAdvancedOptions
-                  ? 'bi bi-chevron-down'
-                  : 'bi bi-chevron-right'
-              "
-            ></i>
-            Advanced
-          </a>
-          <div v-if="showAdvancedOptions" class="log-controls-advanced">
-            <select
-              v-if="merged ? containers.length > 0 : containers.length > 1"
-              v-model="selectedContainer"
-              @change="fetchLogs()"
+        <div class="dialog-body logs-body">
+          <section class="log-controls-primary">
+            <div class="log-controls-row">
+              <select v-model="logTime" @change="fetchLogs()">
+                <option value="all">All</option>
+                <option value="10m">Last 10min</option>
+                <option value="1h">Last 1h</option>
+                <option value="24h">Last 1 day</option>
+              </select>
+              <span class="actions"
+                ><i
+                  class="bi bi-clipboard"
+                  title="Copy logs"
+                  v-on:click="copyLogs()"
+                ></i
+                ><i
+                  class="bi bi-download"
+                  title="Download logs"
+                  v-on:click="downloadLogs()"
+                ></i
+                ><i class="bi bi-arrow-clockwise" v-on:click="fetchLogs()"></i
+              ></span>
+            </div>
+            <a
+              href="#"
+              class="advanced-toggle"
+              v-on:click.prevent="showAdvancedOptions = !showAdvancedOptions"
             >
-              <option v-if="merged" value="">Default container</option>
-              <option
-                v-for="container in containers"
-                :key="container"
-                :value="container"
-              >
-                {{ container }}
-              </option>
-            </select>
-            <label>
-              <input type="checkbox" v-model="wrapText" />
-              Wrap
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                v-model="showTimestamps"
+              <i
+                :class="
+                  showAdvancedOptions
+                    ? 'bi bi-chevron-down'
+                    : 'bi bi-chevron-right'
+                "
+              ></i>
+              Advanced
+            </a>
+            <div v-if="showAdvancedOptions" class="log-controls-advanced">
+              <select
+                v-if="merged ? containers.length > 0 : containers.length > 1"
+                v-model="selectedContainer"
                 @change="fetchLogs()"
-              />
-              Timestamps
-            </label>
-            <label>
+              >
+                <option v-if="merged" value="">Default container</option>
+                <option
+                  v-for="container in containers"
+                  :key="container"
+                  :value="container"
+                >
+                  {{ container }}
+                </option>
+              </select>
+              <label>
+                <input type="checkbox" v-model="wrapText" />
+                Wrap
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  v-model="showTimestamps"
+                  @change="fetchLogs()"
+                />
+                Timestamps
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  v-model="autoRefresh"
+                  @change="onAutoRefreshChange"
+                />
+                Auto-refresh
+              </label>
+              <label>
+                <input type="checkbox" v-model="follow" @change="onFollowChange" />
+                Follow
+              </label>
+              <label v-if="restartCount > 0">
+                <input
+                  type="checkbox"
+                  v-model="showPreviousLog"
+                  @change="onPreviousChange"
+                />
+                Previous ({{ restartCount }} restarts)
+              </label>
               <input
-                type="checkbox"
-                v-model="autoRefresh"
-                @change="onAutoRefreshChange"
+                type="text"
+                class="filter-input"
+                v-model="filterText"
+                placeholder="Filter logs"
+                @input="debouncedFilter"
               />
-              Auto-refresh
-            </label>
-            <label>
-              <input type="checkbox" v-model="follow" @change="onFollowChange" />
-              Follow
-            </label>
-            <label v-if="restartCount > 0">
-              <input
-                type="checkbox"
-                v-model="showPreviousLog"
-                @change="onPreviousChange"
-              />
-              Previous ({{ restartCount }} restarts)
-            </label>
-            <input
-              type="text"
-              class="filter-input"
-              v-model="filterText"
-              placeholder="Filter logs"
-              @input="debouncedFilter"
-            />
-            <label>
-              <input
-                type="checkbox"
-                :checked="filterMode === 'regex'"
-                @change="onFilterModeChange"
-              />
-              Regex
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                v-model="filterCaseSensitive"
-                @change="onFilterCaseChange"
-              />
-              Case
-            </label>
-            <span class="filter-summary">{{ filterSummary }}</span>
-            <div
-              v-if="merged && allPods.length > maxPods"
-              class="log-pod-cap"
-            >
-              <span v-if="selectedPods.length === maxPods">
-                Showing logs for the first {{ maxPods }} of
-                {{ allPods.length }} pods —
-              </span>
-              <span v-else>
-                Showing logs for {{ selectedPods.length }} of
-                {{ allPods.length }} pods —
-              </span>
-              <a href="#" @click.prevent="showPodPicker = !showPodPicker">
-                choose pods
-              </a>
-              <div v-if="showPodPicker" class="log-pod-picker">
-                <label v-for="pod in allPods" :key="pod.metadata.name">
-                  <input
-                    type="checkbox"
-                    :value="pod.metadata.name"
-                    v-model="selectedPodNames"
-                    @change="onPodSelectionChange"
-                  />
-                  {{ pod.metadata.name }}
-                </label>
+              <label>
+                <input
+                  type="checkbox"
+                  :checked="filterMode === 'regex'"
+                  @change="onFilterModeChange"
+                />
+                Regex
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  v-model="filterCaseSensitive"
+                  @change="onFilterCaseChange"
+                />
+                Case
+              </label>
+              <span class="filter-summary">{{ filterSummary }}</span>
+              <div
+                v-if="merged && allPods.length > maxPods"
+                class="log-pod-cap"
+              >
+                <span v-if="selectedPods.length === maxPods">
+                  Showing logs for the first {{ maxPods }} of
+                  {{ allPods.length }} pods —
+                </span>
+                <span v-else>
+                  Showing logs for {{ selectedPods.length }} of
+                  {{ allPods.length }} pods —
+                </span>
+                <a href="#" @click.prevent="showPodPicker = !showPodPicker">
+                  choose pods
+                </a>
+                <div v-if="showPodPicker" class="log-pod-picker">
+                  <label v-for="pod in allPods" :key="pod.metadata.name">
+                    <input
+                      type="checkbox"
+                      :value="pod.metadata.name"
+                      v-model="selectedPodNames"
+                      @change="onPodSelectionChange"
+                    />
+                    {{ pod.metadata.name }}
+                  </label>
+                </div>
               </div>
             </div>
-          </div>
-        </section>
-        <div class="log-output">
-          <p v-if="regexError" class="log-filter-error">{{ regexError }}</p>
-          <section v-if="waitingDisplay" class="log-waiting">
-            <p>
-              <strong
-                >Container is waiting: {{ waitingDisplay.reason }}</strong
-              >
-            </p>
-            <p>{{ waitingDisplay.guidance }}</p>
-            <p class="log-waiting-meta">
-              <span v-if="waitingDisplay.podName"
-                >Pod: {{ waitingDisplay.podName }}</span
-              >
-              <span v-if="waitingDisplay.container">
-                · Container: {{ waitingDisplay.container }}
-              </span>
-              <span v-if="waitingPhase"> · Phase: {{ waitingPhase }}</span>
-            </p>
-            <ul v-if="waitingConditions.length" class="log-waiting-conditions">
-              <li v-for="condition in waitingConditions" :key="condition.type">
-                {{ condition.type }}={{ condition.status }}
-                <template v-if="condition.reason"
-                  >({{ condition.reason }})</template
+          </section>
+          <div class="log-output">
+            <p v-if="regexError" class="log-filter-error">{{ regexError }}</p>
+            <section v-if="waitingDisplay" class="log-waiting">
+              <p>
+                <strong
+                  >Container is waiting: {{ waitingDisplay.reason }}</strong
                 >
-              </li>
-            </ul>
-            <div v-if="waitingEvents.length" class="log-waiting-events">
-              <p><strong>Warning events</strong></p>
-              <ul>
-                <li v-for="(event, index) in waitingEvents" :key="index">
-                  {{ event.reason }}: {{ event.message }}
+              </p>
+              <p>{{ waitingDisplay.guidance }}</p>
+              <p class="log-waiting-meta">
+                <span v-if="waitingDisplay.podName"
+                  >Pod: {{ waitingDisplay.podName }}</span
+                >
+                <span v-if="waitingDisplay.container">
+                  · Container: {{ waitingDisplay.container }}
+                </span>
+                <span v-if="waitingPhase"> · Phase: {{ waitingPhase }}</span>
+              </p>
+              <ul v-if="waitingConditions.length" class="log-waiting-conditions">
+                <li v-for="condition in waitingConditions" :key="condition.type">
+                  {{ condition.type }}={{ condition.status }}
+                  <template v-if="condition.reason"
+                    >({{ condition.reason }})</template
+                  >
                 </li>
               </ul>
-            </div>
-            <button type="button" @click="retry()">Retry</button>
-          </section>
-          <ul v-if="partialErrors.length" class="log-errors">
-            <li v-for="failure in partialErrors" :key="failure.pod">
-              {{ failure.pod }}: {{ failure.message }}
-            </li>
-          </ul>
-          <pre
-            id="dialog-details-logs-text"
-            ref="logsText"
-            :style="{ whiteSpace: wrapText ? 'pre-wrap' : 'pre' }"
-            v-html="displayHtml"
-          ></pre>
+              <div v-if="waitingEvents.length" class="log-waiting-events">
+                <p><strong>Warning events</strong></p>
+                <ul>
+                  <li v-for="(event, index) in waitingEvents" :key="index">
+                    {{ event.reason }}: {{ event.message }}
+                  </li>
+                </ul>
+              </div>
+              <button type="button" @click="retry()">Retry</button>
+            </section>
+            <ul v-if="partialErrors.length" class="log-errors">
+              <li v-for="failure in partialErrors" :key="failure.pod">
+                {{ failure.pod }}: {{ failure.message }}
+              </li>
+            </ul>
+            <pre
+              id="dialog-details-logs-text"
+              ref="logsText"
+              :style="{ whiteSpace: wrapText ? 'pre-wrap' : 'pre' }"
+              v-html="displayHtml"
+            ></pre>
+          </div>
         </div>
       </article>
     </dialog>
@@ -915,15 +917,20 @@ export default {
 </script>
 
 <style scoped>
-#dialog-details-logs article {
-  min-width: 90dvw;
-  height: 90dvh;
+#dialog-details-logs {
+  --dialog-width: 90dvw;
+  --dialog-height: 90dvh;
+}
+.logs-body {
   display: grid;
-  grid-template-rows: auto auto 1fr;
-  gap: 0;
+  grid-template-rows: auto 1fr;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  overflow: hidden;
 }
 #dialog-details-logs .log-output {
   overflow: auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
