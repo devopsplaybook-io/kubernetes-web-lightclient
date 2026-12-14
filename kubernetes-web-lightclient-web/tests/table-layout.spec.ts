@@ -24,6 +24,20 @@ describe("table layout guard", () => {
     expect(indexVue).not.toMatch(/min-width:\s*769px/);
   });
 
+  it("keeps the refresh control on a constant width without growing the toolbar", () => {
+    const css = indexVue.slice(indexVue.indexOf("#object-actions"));
+    expect(css).toMatch(/--refresh-control-width:\s*[^;]+;/);
+    expect(css).toMatch(
+      /grid-template-columns:\s*1fr\s+1fr\s+var\(--refresh-control-width\);/,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s*\{[^}]*width:\s*var\(--refresh-control-width\);[^}]*height:\s*2\.6rem;/s,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s+\.data-age\s*\{[^}]*position:\s*absolute;/s,
+    );
+  });
+
   it("does not break names mid-word in list name columns", () => {
     // word-break: break-all collapses the name column min-content width,
     // which squeezes the table instead of letting it scroll horizontally.
