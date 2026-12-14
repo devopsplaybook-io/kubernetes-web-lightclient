@@ -38,6 +38,17 @@ describe("table layout guard", () => {
     );
   });
 
+  it("aligns the capacity usage line with the other capacity details", () => {
+    const overviewVue = readSource("../pages/overview.vue");
+    const css = overviewVue.slice(overviewVue.indexOf(".capacity-row"));
+    expect(css).toMatch(
+      /\.capacity-label\s*\{[^}]*grid-row:\s*1\s*\/\s*span\s+4;/s,
+    );
+    expect(css).toMatch(
+      /\.capacity-detail,\s*\.capacity-usage\s*\{[^}]*grid-column:\s*2;/s,
+    );
+  });
+
   it("does not break names mid-word in list name columns", () => {
     // word-break: break-all collapses the name column min-content width,
     // which squeezes the table instead of letting it scroll horizontally.
