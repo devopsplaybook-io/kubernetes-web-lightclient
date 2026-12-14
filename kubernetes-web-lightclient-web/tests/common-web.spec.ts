@@ -61,10 +61,22 @@ describe("Common-Web layer integration", () => {
       type: "error",
       text: "Kubernetes request failed",
     });
+    EventBus.emit(EventTypes.ALERT_MESSAGE, {
+      type: "warning",
+      text: "Cache is stale",
+    });
     await nextTick();
 
     expect(wrapper.text()).toContain("Kubernetes request failed");
+    // common-web 0.18.0 keeps error alerts until they are dismissed, so the
+    // auto-dismiss timer of the default five-second severity is the only one.
     expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    await nextTick();
+
+    expect(wrapper.text()).not.toContain("Cache is stale");
+    expect(wrapper.text()).toContain("Kubernetes request failed");
 
     wrapper.unmount();
 
