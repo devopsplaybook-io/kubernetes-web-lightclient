@@ -689,25 +689,24 @@ select {
 #object-actions .refresh-control {
   position: relative;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 0.05rem;
   width: var(--refresh-control-width);
   height: 2.6rem;
-  padding-bottom: 0.45rem;
   box-sizing: border-box;
 }
 #object-actions .refresh-control i {
   margin-left: 0;
   margin-right: 0;
+  font-size: 1rem;
   line-height: 1;
 }
 #object-actions .refresh-control .data-age {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0.1rem;
+  max-width: 100%;
   text-align: center;
-  font-size: 0.625rem;
+  font-size: 0.5625rem;
   line-height: 1;
   opacity: 0.7;
   white-space: nowrap;

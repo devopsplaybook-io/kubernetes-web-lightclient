@@ -34,7 +34,13 @@ describe("table layout guard", () => {
       /\.refresh-control\s*\{[^}]*width:\s*var\(--refresh-control-width\);[^}]*height:\s*2\.6rem;/s,
     );
     expect(css).toMatch(
-      /\.refresh-control\s+\.data-age\s*\{[^}]*position:\s*absolute;/s,
+      /\.refresh-control\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/s,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s+i\s*\{[^}]*font-size:\s*1rem;/s,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s+\.data-age\s*\{[^}]*font-size:\s*0\.5625rem;/s,
     );
   });
 
