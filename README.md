@@ -53,8 +53,8 @@ kubectl kustomize . | kubectl apply -f -
 
 The current release is `0.62.3` (server `0.21.1`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
 
-- Every pull request publishes an immutable build tagged `beta-pr-<n>`, so a change can be tested before it is merged.
-- Merging the pull request promotes the exact tested image digest to the release tags `0.62.3`, `0.62`, `0`, `latest` and `beta`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
+- Every pull request publishes an immutable build tagged `beta-pr-<n>` and also advances the moving `beta` tag to that build, so a change can be tested before it is merged.
+- Merging the pull request promotes the exact tested image digest to the release tags `beta`, `0`, `0.62`, `0.62.3` and `latest`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
 - Pin the full `X.Y.Z` tag in production — the example overlay in `docs/deployments/kubernetes/kubernetes-web-lightclient/kustomization.yaml` does. A pinned deployment never changes silently and reports an unambiguous version. Use `beta` or `latest` only for non-production or explicitly auto-updating environments.
 - A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.62.3`.
 - Follow the [release checklist](docs/RELEASING.md) when cutting a release; the `manifest-verify` CI job fails if this section drifts from the package versions.
