@@ -32,14 +32,20 @@
           {{ ns }}
         </option>
       </select>
-      <span
-        ><i
+      <span class="refresh-control">
+        <i
           class="bi bi-arrow-clockwise"
           :class="{ spin: kubernetesObjectStore.loading }"
           v-on:click="refreshObject()"
         ></i>
-        <small v-if="dataAgeLabel" class="data-age">{{ dataAgeLabel }}</small></span
-      >
+        <small
+          v-if="dataAgeLabel"
+          class="data-age"
+          :class="dataAgeStatus"
+          :title="dataAgeTitle"
+          >{{ dataAgeLabel }}</small
+        >
+      </span>
     </div>
     <ListPager :type-id="objectType" />
     <AccessDeniedPanel
@@ -225,7 +231,10 @@ import {
   permissionDenialForError,
 } from "~~/services/PermissionErrors";
 import { CurrentUserStore } from "~~/stores/CurrentUserStore";
-import { FormatCacheAgeLabel } from "~~/services/DataFreshness";
+import {
+  FormatCacheAgeLabel,
+  FormatCacheAgeTitle,
+} from "~~/services/DataFreshness";
 
 export default {
   data() {
@@ -238,6 +247,8 @@ export default {
       objectType: drilldown ? "pod" : route.query.objectType || "pod",
       searchFilter: route.query.search || "",
       refreshIntervalId: null,
+      ageTickId: null,
+      ageNow: Date.now(),
       refreshIntervalValue: RefreshIntervalService.get(),
       namespaceStore,
       selectedNamespace: route.query.namespace || "*",
@@ -296,6 +307,19 @@ export default {
       return FormatCacheAgeLabel(
         this.kubernetesObjectStore.cachedAtByType?.[this.objectType],
         this.kubernetesObjectStore.statusByType?.[this.objectType],
+        this.ageNow,
+      );
+    },
+    dataAgeStatus() {
+      return this.kubernetesObjectStore.statusByType?.[this.objectType] || "";
+    },
+    dataAgeTitle() {
+      if (this.drilldown) {
+        return "";
+      }
+      return FormatCacheAgeTitle(
+        this.kubernetesObjectStore.cachedAtByType?.[this.objectType],
+        this.kubernetesObjectStore.statusByType?.[this.objectType],
       );
     },
   },
@@ -331,6 +355,10 @@ export default {
   },
   mounted() {
     this.startPolling();
+    // Keep the compact relative age fresh even when polling is disabled.
+    this.ageTickId = setInterval(() => {
+      this.ageNow = Date.now();
+    }, 10000);
     // Listen for mutation events from child components to trigger a forced refresh
     this._onObjectChanged = (eventType) => {
       KubernetesObjectStore().invalidateAndRefresh(eventType);
@@ -345,6 +373,10 @@ export default {
   },
   beforeUnmount() {
     this.stopPolling();
+    if (this.ageTickId) {
+      clearInterval(this.ageTickId);
+      this.ageTickId = null;
+    }
     if (this._onObjectChanged) {
       EventBus.off(EventTypes.OBJECT_CHANGED, this._onObjectChanged);
     }
@@ -648,18 +680,50 @@ select {
   grid-template-rows: auto auto auto 1fr;
 }
 #object-actions {
+  --refresh-control-width: 4.5rem;
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
+  grid-template-columns: 1fr 1fr var(--refresh-control-width);
   gap: 0.5em;
+  align-items: center;
 }
-#object-actions span {
-  padding-top: 0.3rem;
+#object-actions select {
+  margin-bottom: 0;
 }
-#object-actions .data-age {
-  margin-left: 0.5em;
-  font-size: 0.75em;
+#object-actions .refresh-control {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.05rem;
+  width: var(--refresh-control-width);
+  height: 2.6rem;
+  box-sizing: border-box;
+}
+#object-actions .refresh-control i {
+  margin-left: 0;
+  margin-right: 0;
+  font-size: 1.3rem;
+  line-height: 1;
+}
+#object-actions .refresh-control .data-age {
+  max-width: 100%;
+  text-align: center;
+  font-size: 0.5625rem;
+  line-height: 1;
   opacity: 0.7;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+#object-actions .refresh-control .data-age.stale {
+  color: var(--status-warning-color);
+  opacity: 1;
+}
+#object-actions .refresh-control .data-age.expired {
+  color: var(--status-error-color);
+  opacity: 1;
 }
 #object-search {
   padding-top: 0.5em;

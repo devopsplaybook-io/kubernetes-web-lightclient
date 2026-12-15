@@ -710,13 +710,15 @@ export default {
 }
 
 .capacity-label {
-  grid-row: span 3;
+  grid-column: 1;
+  grid-row: 1 / span 4;
   font-weight: 700;
   align-self: start;
 }
 
 .capacity-detail,
 .capacity-usage {
+  grid-column: 2;
   opacity: 0.85;
 }
 

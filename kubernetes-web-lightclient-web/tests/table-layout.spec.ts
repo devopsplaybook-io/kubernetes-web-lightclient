@@ -24,6 +24,40 @@ describe("table layout guard", () => {
     expect(indexVue).not.toMatch(/min-width:\s*769px/);
   });
 
+  it("keeps the refresh control on a constant width without growing the toolbar", () => {
+    const css = indexVue.slice(indexVue.indexOf("#object-actions"));
+    expect(css).toMatch(/--refresh-control-width:\s*[^;]+;/);
+    expect(css).toMatch(
+      /grid-template-columns:\s*1fr\s+1fr\s+var\(--refresh-control-width\);/,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s*\{[^}]*width:\s*var\(--refresh-control-width\);[^}]*height:\s*2\.6rem;/s,
+    );
+    expect(css).toMatch(
+      /#object-actions select\s*\{[^}]*margin-bottom:\s*0;/s,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/s,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s+i\s*\{[^}]*font-size:\s*1\.3rem;/s,
+    );
+    expect(css).toMatch(
+      /\.refresh-control\s+\.data-age\s*\{[^}]*font-size:\s*0\.5625rem;/s,
+    );
+  });
+
+  it("aligns the capacity usage line with the other capacity details", () => {
+    const overviewVue = readSource("../pages/overview.vue");
+    const css = overviewVue.slice(overviewVue.indexOf(".capacity-row"));
+    expect(css).toMatch(
+      /\.capacity-label\s*\{[^}]*grid-row:\s*1\s*\/\s*span\s+4;/s,
+    );
+    expect(css).toMatch(
+      /\.capacity-detail,\s*\.capacity-usage\s*\{[^}]*grid-column:\s*2;/s,
+    );
+  });
+
   it("does not break names mid-word in list name columns", () => {
     // word-break: break-all collapses the name column min-content width,
     // which squeezes the table instead of letting it scroll horizontally.
