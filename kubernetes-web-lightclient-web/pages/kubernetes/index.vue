@@ -686,6 +686,9 @@ select {
   gap: 0.5em;
   align-items: center;
 }
+#object-actions select {
+  margin-bottom: 0;
+}
 #object-actions .refresh-control {
   position: relative;
   display: flex;
@@ -700,7 +703,7 @@ select {
 #object-actions .refresh-control i {
   margin-left: 0;
   margin-right: 0;
-  font-size: 1rem;
+  font-size: 1.3rem;
   line-height: 1;
 }
 #object-actions .refresh-control .data-age {
