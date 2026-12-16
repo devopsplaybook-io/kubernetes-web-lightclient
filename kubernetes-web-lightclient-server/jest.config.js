@@ -50,6 +50,7 @@ module.exports = {
   },
   testMatch: ["/**/src/**/*.spec.(ts|js)"],
   testEnvironment: "node",
+  setupFilesAfterEnv: ["<rootDir>/jest.setup.ts"],
   moduleNameMapper: {
     // uuid v14+ is ESM-only, provide a CJS mock for Jest
     "^uuid$": "<rootDir>/src/test-utils/uuid-mock.ts",
