@@ -239,6 +239,50 @@ describe("proxy and LLM recommendation configuration", () => {
   });
 });
 
+describe("stats polling configuration", () => {
+  const ENV_KEYS = ["STATS_IDLE_FETCH_FREQUENCY"];
+  const savedEnv: Record<string, string | undefined> = {};
+  let tmpDir: string;
+
+  beforeEach(() => {
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-web-config-stats-"));
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedEnv[key];
+      }
+    }
+    fs.removeSync(tmpDir);
+  });
+
+  function newConfig(): Config {
+    const config = new Config();
+    config.CONFIG_FILE = path.join(tmpDir, "config.json");
+    return config;
+  }
+
+  test("STATS_IDLE_FETCH_FREQUENCY defaults to 300 seconds", async () => {
+    const config = newConfig();
+    await config.reload();
+    expect(config.STATS_IDLE_FETCH_FREQUENCY).toBe(300);
+  });
+
+  test("STATS_IDLE_FETCH_FREQUENCY reads the environment", async () => {
+    process.env.STATS_IDLE_FETCH_FREQUENCY = "120";
+    const config = newConfig();
+    await config.reload();
+    expect(config.STATS_IDLE_FETCH_FREQUENCY).toBe(120);
+  });
+});
+
 describe("cache configuration", () => {
   const ENV_KEYS = ["CACHE_TTL", "CACHE_MAX_AGE"];
   const savedEnv: Record<string, string | undefined> = {};

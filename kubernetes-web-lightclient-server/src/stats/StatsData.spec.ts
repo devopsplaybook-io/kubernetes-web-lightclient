@@ -5,6 +5,7 @@ const mockUtilsInit = jest.fn();
 const mockMetricsSetup = jest.fn();
 const mockMetricsRun = jest.fn(async (..._args: unknown[]) => {});
 const mockMetricsReconfigure = jest.fn();
+const mockMetricsNoteDemand = jest.fn();
 const mockPodUsageSetup = jest.fn(async (..._args: unknown[]) => {});
 const mockPodUsageRun = jest.fn(async (..._args: unknown[]) => {});
 const mockPodUsageReconfigure = jest.fn();
@@ -19,6 +20,8 @@ jest.mock("./StatsDataMetrics", () => ({
   StatsDataMetricsRunCapture: (...args: unknown[]) => mockMetricsRun(...args),
   StatsDataMetricsReconfigure: (...args: unknown[]) =>
     mockMetricsReconfigure(...args),
+  StatsDataMetricsNoteDemand: (...args: unknown[]) =>
+    mockMetricsNoteDemand(...args),
   StatsDataGet: jest.fn(async () => []),
   StatsDataGetEtag: jest.fn(() => '"stats-mock"'),
 }));
@@ -37,6 +40,7 @@ jest.mock("./StatsDataPodUsage", () => ({
 import {
   StatsDataGet,
   StatsDataGetEtag,
+  StatsDataMetricsNoteDemand,
   PodResourcesGetEtag,
   PodUsageStatsGetEtag,
   StatsDataInit,
@@ -72,7 +76,7 @@ describe("StatsData", () => {
     await StatsDataInit(span, config);
     await StatsDataStartInitialCapture(config);
 
-    expect(mockMetricsRun).toHaveBeenCalledWith(config);
+    expect(mockMetricsRun).toHaveBeenCalledWith(config, "initial");
     expect(mockPodUsageRun).toHaveBeenCalledWith(config);
     expect(StatsDataIsReady()).toBe(true);
   });
@@ -120,5 +124,10 @@ describe("StatsData", () => {
     expect(StatsDataGetEtag()).toBe('"stats-mock"');
     expect(PodResourcesGetEtag()).toBe('"pod-resources-mock"');
     expect(PodUsageStatsGetEtag()).toBe('"pod-usage-mock"');
+  });
+
+  test("re-exports StatsDataMetricsNoteDemand", () => {
+    StatsDataMetricsNoteDemand();
+    expect(mockMetricsNoteDemand).toHaveBeenCalledTimes(1);
   });
 });

@@ -69,6 +69,7 @@ jest.mock("../stats/StatsData", () => ({
   StatsDataGetEtag: jest.fn(() => '"stats"'),
   PodResourcesGetEtag: jest.fn(() => '"pod-resources"'),
   PodUsageStatsGetEtag: jest.fn(() => '"pod-usage"'),
+  StatsDataMetricsNoteDemand: jest.fn(),
 }));
 
 const mockTracer = {

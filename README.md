@@ -51,12 +51,12 @@ kubectl kustomize . | kubectl apply -f -
 
 ## Releases and image tags
 
-The current release is `0.63.0` (server `0.22.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
+The current release is `0.64.0` (server `0.23.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
 
 - Every pull request publishes an immutable build tagged `beta-pr-<n>` and also advances the moving `beta` tag to that build, so a change can be tested before it is merged.
-- Merging the pull request promotes the exact tested image digest to the release tags `beta`, `0`, `0.63`, `0.63.0` and `latest`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
+- Merging the pull request promotes the exact tested image digest to the release tags `beta`, `0`, `0.64`, `0.64.0` and `latest`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
 - Pin the full `X.Y.Z` tag in production — the example overlay in `docs/deployments/kubernetes/kubernetes-web-lightclient/kustomization.yaml` does. A pinned deployment never changes silently and reports an unambiguous version. Use `beta` or `latest` only for non-production or explicitly auto-updating environments.
-- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.63.0`.
+- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.64.0`.
 - Follow the [release checklist](docs/RELEASING.md) when cutting a release; the `manifest-verify` CI job fails if this section drifts from the package versions.
 
 ## Configuration
@@ -85,6 +85,7 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | DATABASE_SQLITE_BUSY_TIMEOUT_MS                         | SQLite `busy_timeout` in milliseconds; `0` keeps the driver default (5000)                                            | 0             | Config file or environment variable |
 | DATABASE_SQLITE_FOREIGN_KEYS                            | Enable the SQLite `foreign_keys` pragma                                                                               | true          | Config file or environment variable |
 | STATS_FETCH_FREQUENCY                                   | Frequency (in seconds) to fetch stats from Kubernetes                                                                 | 60            | Config file or environment variable |
+| STATS_IDLE_FETCH_FREQUENCY                              | Frequency (in seconds) to fetch stats from Kubernetes when no client is polling `/api/stats/nodes`                        | 300           | Config file or environment variable |
 | STATS_RETENTION                                         | Retention period (in seconds) for stats                                                                               | 86400 (1 day) | Config file or environment variable |
 | POD_RESOURCES_FETCH_FREQUENCY                           | Frequency (in seconds) to refresh pod requests/limits                                                                 | 1800          | Config file or environment variable |
 | CACHE_TTL                                               | Freshness window (in milliseconds) for a cached resource listing; older entries are still served while a background refresh runs | 30000         | Config file or environment variable |
@@ -148,7 +149,7 @@ From this release, Secret entries in cached resource listings are redacted befor
 
 ## Stats API
 
-The stats endpoints (`/api/stats/nodes`, `/api/stats/pod-resources`, `/api/stats/pod-usage`, `/api/stats/recommendation`) support conditional GETs: every `200` response carries an `ETag` and `Cache-Control: private, no-cache`, and a request with a matching `If-None-Match` header is answered with an empty `304 Not Modified` without rebuilding the payload. The web UI polls `/stats/nodes` and `/stats/pod-usage` at the user refresh interval, `/stats/pod-resources` at the `POD_RESOURCES_FETCH_FREQUENCY` cadence (30 minutes) and fetches the LLM recommendation on demand only.
+The stats endpoints (`/api/stats/nodes`, `/api/stats/pod-resources`, `/api/stats/pod-usage`, `/api/stats/recommendation`) support conditional GETs: every `200` response carries an `ETag` and `Cache-Control: private, no-cache`, and a request with a matching `If-None-Match` header is answered with an empty `304 Not Modified` without rebuilding the payload. The web UI polls `/stats/nodes` and `/stats/pod-usage` at the user refresh interval, `/stats/pod-resources` at the `POD_RESOURCES_FETCH_FREQUENCY` cadence (30 minutes) and fetches the LLM recommendation on demand only. The server polls Kubernetes for node metrics at `STATS_FETCH_FREQUENCY` while `/api/stats/nodes` is being requested (for an active window of at least 60 seconds after the last request) and falls back to the slower `STATS_IDLE_FETCH_FREQUENCY` when idle.
 
 `GET /api/stats/recommendation` returns `{ enabled, generating, recommendation }`, where `generating` is `true` while a generation is in flight. `POST /api/stats/recommendation/regenerate` (admin only) starts a generation in the background and answers immediately with `202 {"enabled":true,"status":"generating"}` (a generation already running answers `429`); clients poll the GET endpoint until `generating` is `false` and the new recommendation appears. The web UI polls every 3 seconds for up to about two minutes. The whole LLM call is bounded by `LLM_REQUEST_TIMEOUT_MS` (default 60 seconds).
 

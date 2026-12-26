@@ -10,9 +10,18 @@ import { BuildEtag } from "./StatsEtag";
 import { StatsIntervalMs } from "./StatsInterval";
 import { kubernetesCommand } from "./StatsDataUtils";
 
+const DEFAULT_IDLE_FETCH_FREQUENCY_SECONDS = 300;
+const MIN_ACTIVE_WINDOW_MS = 60000;
+
 let stats: StatsNodeMesurement[] = [];
 let running = false;
 let intervalHandle: NodeJS.Timeout | null = null;
+let currentConfig: Config | null = null;
+let activeIntervalMs = 60000;
+let idleIntervalMs = 300000;
+let activeWindowMs = 60000;
+let lastDemandAt = 0;
+let lastCaptureAt = 0;
 const logger = OTelLogger().createModuleLogger("StatsDataMetrics");
 
 // The etag must differ across restarts even when the version counters restart
@@ -72,28 +81,72 @@ export async function StatsDataMetricsSetup(config: Config): Promise<void> {
     "Number of pod restarts on each node",
   );
 
+  currentConfig = null;
+  lastDemandAt = 0;
+  lastCaptureAt = 0;
   StatsDataMetricsReconfigure(config);
 }
 
 /**
- * (Re-)arm the capture interval, e.g. after a configuration reload.
+ * (Re-)arm the capture interval, e.g. after a configuration reload. Timestamps
+ * are preserved so a reload does not reset active/idle state.
  */
 export function StatsDataMetricsReconfigure(config: Config): void {
   if (intervalHandle) {
     clearInterval(intervalHandle);
   }
-  intervalHandle = setInterval(
-    () => StatsDataMetricsRunCapture(config),
-    StatsIntervalMs(config.STATS_FETCH_FREQUENCY, "STATS_FETCH_FREQUENCY"),
+  currentConfig = config;
+  activeIntervalMs = StatsIntervalMs(
+    config.STATS_FETCH_FREQUENCY,
+    "STATS_FETCH_FREQUENCY",
   );
+  idleIntervalMs = Math.max(
+    activeIntervalMs,
+    StatsIntervalMs(
+      config.STATS_IDLE_FETCH_FREQUENCY ?? DEFAULT_IDLE_FETCH_FREQUENCY_SECONDS,
+      "STATS_IDLE_FETCH_FREQUENCY",
+    ),
+  );
+  activeWindowMs = Math.max(activeIntervalMs * 2, MIN_ACTIVE_WINDOW_MS);
+  intervalHandle = setInterval(() => {
+    if (running) {
+      return;
+    }
+    const now = Date.now();
+    const active = now - lastDemandAt <= activeWindowMs;
+    if (!active && now - lastCaptureAt < idleIntervalMs) {
+      return;
+    }
+    void StatsDataMetricsRunCapture(config, "scheduled");
+  }, activeIntervalMs);
+}
+
+/**
+ * Record that a client is polling node stats. Keeps the active cadence for the
+ * active window and triggers an immediate capture when waking from idle with
+ * stale data.
+ */
+export function StatsDataMetricsNoteDemand(): void {
+  if (!currentConfig) {
+    return;
+  }
+  const now = Date.now();
+  const wasIdle = now - lastDemandAt > activeWindowMs;
+  lastDemandAt = now;
+  if (wasIdle && !running && now - lastCaptureAt >= activeIntervalMs) {
+    void StatsDataMetricsRunCapture(currentConfig, "demand");
+  }
 }
 
 /**
  * Run one metrics capture. Guarded against overlap: a capture triggered
  * while the previous one is still running is skipped.
  */
-export async function StatsDataMetricsRunCapture(config: Config): Promise<void> {
-  await executeStatsCapture(config);
+export async function StatsDataMetricsRunCapture(
+  config: Config,
+  trigger: "scheduled" | "initial" | "demand" = "scheduled",
+): Promise<void> {
+  await executeStatsCapture(config, trigger);
 }
 
 export async function StatsDataGet(): Promise<StatsNodeMesurement[]> {
@@ -114,13 +167,18 @@ export function StatsDataGetEtag(): string {
 
 // Private Functions
 
-async function executeStatsCapture(config: Config): Promise<void> {
+async function executeStatsCapture(
+  config: Config,
+  trigger: "scheduled" | "initial" | "demand",
+): Promise<void> {
   if (running) {
     logger.warn("Stats capture skipped: previous capture still in progress");
     return;
   }
   running = true;
+  lastCaptureAt = Date.now();
   const span = OTelTracer().startSpan("StatsDataMetrics-Loop");
+  span.setAttribute("stats.trigger", trigger);
   try {
     await StatsDataCapture();
     const cutoffTime = new Date(Date.now() - config.STATS_RETENTION * 1000);
@@ -135,24 +193,31 @@ async function executeStatsCapture(config: Config): Promise<void> {
 }
 
 async function StatsDataCapture(): Promise<void> {
-  const nodesObj = JSON.parse(
-    await kubernetesCommand(["get", "nodes", "-o", "json"]),
-  );
+  // The three reads are independent: run them concurrently. A missing
+  // metrics-server only disables CPU/memory, so `top` failures resolve null.
+  const [nodesStr, podsStr, topNodesStr] = await Promise.all([
+    kubernetesCommand(["get", "nodes", "-o", "json"]),
+    kubernetesCommand(["get", "pods", "-A", "-o", "json"]),
+    kubernetesCommand(["top", "nodes", "--no-headers"]).then(
+      (stdout) => stdout,
+      () => {
+        logger.warn(
+          "kubectl top nodes failed - metrics server may not be installed. CPU/memory usage will be reported as unknown.",
+        );
+        return null;
+      },
+    ),
+  ]);
+
+  const nodesObj = JSON.parse(nodesStr);
 
   if (!nodesObj.items) return;
 
-  const podsObj = JSON.parse(
-    await kubernetesCommand(["get", "pods", "-A", "-o", "json"]),
-  );
+  const podsObj = JSON.parse(podsStr);
 
   // A single "top nodes" call replaces one "top node <name>" call per node
   const topNodes = new Map<string, { cpu: number; memory: number }>();
-  try {
-    const topNodesStr = await kubernetesCommand([
-      "top",
-      "nodes",
-      "--no-headers",
-    ]);
+  if (topNodesStr !== null) {
     for (const line of topNodesStr.trim().split("\n")) {
       const parts = line.trim().split(/\s+/);
       if (parts.length >= 5) {
@@ -162,10 +227,6 @@ async function StatsDataCapture(): Promise<void> {
         });
       }
     }
-  } catch {
-    logger.warn(
-      "kubectl top nodes failed - metrics server may not be installed. CPU/memory usage will be reported as unknown.",
-    );
   }
 
   const timestamp = new Date();

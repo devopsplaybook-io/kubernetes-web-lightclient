@@ -34,6 +34,7 @@ jest.mock("./StatsDataUtils", () => ({
 import {
   StatsDataGet,
   StatsDataGetEtag,
+  StatsDataMetricsNoteDemand,
   StatsDataMetricsReconfigure,
   StatsDataMetricsRunCapture,
   StatsDataMetricsSetup,
@@ -286,5 +287,182 @@ describe("StatsDataMetrics", () => {
     expect(mockLogger.warn).toHaveBeenCalledWith(
       expect.stringContaining("STATS_FETCH_FREQUENCY=0"),
     );
+  });
+
+  describe("demand-aware polling", () => {
+    function mockSuccessfulCapture(): void {
+      mockKubernetesCommand.mockImplementation(async (args: string[]) => {
+        if (args[0] === "get" && args[1] === "nodes") {
+          return JSON.stringify({
+            items: [{ metadata: { name: "node-demand" } }],
+          });
+        }
+        if (args[0] === "get" && args[1] === "pods") {
+          return JSON.stringify({ items: [] });
+        }
+        if (args[0] === "top") {
+          return "";
+        }
+        throw new Error(`Unexpected kubectl command: ${args.join(" ")}`);
+      });
+    }
+
+    test("idle ticks skip capture and create no span until the idle interval", async () => {
+      const demandConfig = {
+        STATS_FETCH_FREQUENCY: 30,
+        STATS_RETENTION: 3600,
+      } as unknown as Config;
+      mockSuccessfulCapture();
+      StatsDataMetricsSetup(demandConfig);
+      await StatsDataMetricsRunCapture(demandConfig, "initial");
+      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
+        "stats.trigger",
+        "initial",
+      );
+      jest.clearAllMocks();
+
+      // Active cadence ticks while idle must not create spans or kubectl calls
+      await jest.advanceTimersByTimeAsync(30000);
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(mockKubernetesCommand).not.toHaveBeenCalled();
+      expect(mockSpan.end).not.toHaveBeenCalled();
+
+      // Missing STATS_IDLE_FETCH_FREQUENCY falls back to 300 s without warning
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+
+      // At the 300 s idle cadence a scheduled capture runs
+      await jest.advanceTimersByTimeAsync(240000);
+      expect(mockKubernetesCommand).toHaveBeenCalled();
+      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
+        "stats.trigger",
+        "scheduled",
+      );
+      expect(mockSpan.end).toHaveBeenCalledTimes(1);
+    });
+
+    test("demand keeps the active cadence for the active window then returns to idle", async () => {
+      const demandConfig = {
+        STATS_FETCH_FREQUENCY: 30,
+        STATS_IDLE_FETCH_FREQUENCY: 300,
+        STATS_RETENTION: 3600,
+      } as unknown as Config;
+      mockSuccessfulCapture();
+      StatsDataMetricsSetup(demandConfig);
+      await StatsDataMetricsRunCapture(demandConfig, "initial");
+      jest.clearAllMocks();
+
+      StatsDataMetricsNoteDemand();
+      // Recent capture: no immediate capture needed
+      expect(mockKubernetesCommand).not.toHaveBeenCalled();
+
+      // 30 s and 60 s ticks are inside the active window (max(2*30s, 60s))
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(mockSpan.end).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(mockSpan.end).toHaveBeenCalledTimes(2);
+
+      // 90 s after demand: back to idle, skip since last capture is recent
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(mockSpan.end).toHaveBeenCalledTimes(2);
+    });
+
+    test("NoteDemand triggers an immediate stale capture after idle", async () => {
+      const demandConfig = {
+        STATS_FETCH_FREQUENCY: 30,
+        STATS_IDLE_FETCH_FREQUENCY: 300,
+        STATS_RETENTION: 3600,
+      } as unknown as Config;
+      mockSuccessfulCapture();
+      StatsDataMetricsSetup(demandConfig);
+      await StatsDataMetricsRunCapture(demandConfig, "initial");
+      jest.clearAllMocks();
+
+      await jest.advanceTimersByTimeAsync(200000);
+      expect(mockKubernetesCommand).not.toHaveBeenCalled();
+
+      StatsDataMetricsNoteDemand();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockSpan.setAttribute).toHaveBeenCalledWith(
+        "stats.trigger",
+        "demand",
+      );
+      expect(mockSpan.end).toHaveBeenCalledTimes(1);
+
+      // A second demand within the active window does not duplicate the capture
+      jest.clearAllMocks();
+      StatsDataMetricsNoteDemand();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(mockKubernetesCommand).not.toHaveBeenCalled();
+      expect(mockSpan.end).not.toHaveBeenCalled();
+    });
+
+    test("NoteDemand does not duplicate a running capture", async () => {
+      const demandConfig = {
+        STATS_FETCH_FREQUENCY: 30,
+        STATS_IDLE_FETCH_FREQUENCY: 300,
+        STATS_RETENTION: 3600,
+      } as unknown as Config;
+      let releaseNodes!: (value: string) => void;
+      const nodesPending = new Promise<string>((resolve) => {
+        releaseNodes = resolve;
+      });
+      mockKubernetesCommand.mockImplementation(async (args: string[]) => {
+        if (args[0] === "get" && args[1] === "nodes") {
+          return nodesPending;
+        }
+        if (args[0] === "get" && args[1] === "pods") {
+          return JSON.stringify({ items: [] });
+        }
+        if (args[0] === "top") {
+          return "";
+        }
+        throw new Error(`Unexpected kubectl command: ${args.join(" ")}`);
+      });
+
+      StatsDataMetricsSetup(demandConfig);
+      const pending = StatsDataMetricsRunCapture(demandConfig, "initial");
+      await jest.advanceTimersByTimeAsync(200000);
+
+      StatsDataMetricsNoteDemand();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(
+        countCommands((args) => args[0] === "get" && args[1] === "nodes"),
+      ).toBe(1);
+
+      releaseNodes(JSON.stringify({ items: [] }));
+      await pending;
+      expect(
+        countCommands((args) => args[0] === "get" && args[1] === "nodes"),
+      ).toBe(1);
+    });
+
+    test("NoteDemand is ignored before setup", () => {
+      jest.isolateModules(() => {
+        const fresh = require("./StatsDataMetrics") as {
+          StatsDataMetricsNoteDemand: () => void;
+        };
+        fresh.StatsDataMetricsNoteDemand();
+      });
+      expect(mockKubernetesCommand).not.toHaveBeenCalled();
+    });
+
+    test("a zero idle frequency warns and is clamped to the active cadence", async () => {
+      const demandConfig = {
+        STATS_FETCH_FREQUENCY: 60,
+        STATS_IDLE_FETCH_FREQUENCY: 0,
+        STATS_RETENTION: 3600,
+      } as unknown as Config;
+      mockSuccessfulCapture();
+      StatsDataMetricsSetup(demandConfig);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining("STATS_IDLE_FETCH_FREQUENCY=0"),
+      );
+      await StatsDataMetricsRunCapture(demandConfig, "initial");
+      jest.clearAllMocks();
+
+      // Clamped idle is the active cadence (60 s), so the tick captures
+      await jest.advanceTimersByTimeAsync(60000);
+      expect(mockSpan.end).toHaveBeenCalledTimes(1);
+    });
   });
 });

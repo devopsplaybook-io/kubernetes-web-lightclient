@@ -1,4 +1,5 @@
 import { AuthHasScope, UserScope } from "@devopsplaybook.io/common-utils";
+import type { User } from "@devopsplaybook.io/common-utils";
 
 export const APP_SCOPES: UserScope[] = [
   "k8s:read",
@@ -33,6 +34,27 @@ export async function RequireScope(
 
 export function RequireAdmin(req: any, res: any): Promise<boolean> {
   return RequireScope(req, res, "admin");
+}
+
+/**
+ * Scope guard for a route that already resolved the live user, so only one
+ * auth lookup is needed per request. Preserves the 401/403 payloads of
+ * AuthHasScope.
+ */
+export function RequireScopeForUser(
+  user: Pick<User, "role" | "scopes"> | null,
+  res: any,
+  scope: AppScope,
+): boolean {
+  if (!user) {
+    res.status(401).send({ error: "Unauthorized" });
+    return false;
+  }
+  if (user.role === "admin" || (user.scopes || []).includes(scope)) {
+    return true;
+  }
+  res.status(403).send({ error: "Access Denied", code: "FORBIDDEN" });
+  return false;
 }
 
 /**
