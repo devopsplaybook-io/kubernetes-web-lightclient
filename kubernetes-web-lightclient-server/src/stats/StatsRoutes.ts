@@ -1,9 +1,10 @@
 import { FastifyInstance } from "fastify";
 import { AuthGetLiveUser } from "@devopsplaybook.io/common-utils";
-import { RequireAdmin, RequireScope } from "../auth/Authorization";
+import { RequireScopeForUser } from "../auth/Authorization";
 import {
   StatsDataGet,
   StatsDataGetEtag,
+  StatsDataMetricsNoteDemand,
   PodResourcesGet,
   PodResourcesGetEtag,
   PodUsageStatsGet,
@@ -26,12 +27,10 @@ export class StatsRoutes {
     //
     fastify.get("/nodes", async (req, res) => {
       const user = await AuthGetLiveUser(req);
-      if (!user) {
-        return res.status(401).send({ error: "Unauthorized" });
-      }
-      if (!(await RequireScope(req, res, "stats:read"))) {
+      if (!RequireScopeForUser(user, res, "stats:read")) {
         return;
       }
+      StatsDataMetricsNoteDemand();
       return SendConditionalJson(req, res, StatsDataGetEtag(), async () => ({
         stats: await StatsDataGet(),
       }));
@@ -39,10 +38,7 @@ export class StatsRoutes {
 
     fastify.get("/pod-resources", async (req, res) => {
       const user = await AuthGetLiveUser(req);
-      if (!user) {
-        return res.status(401).send({ error: "Unauthorized" });
-      }
-      if (!(await RequireScope(req, res, "stats:read"))) {
+      if (!RequireScopeForUser(user, res, "stats:read")) {
         return;
       }
       return SendConditionalJson(req, res, PodResourcesGetEtag(), async () => ({
@@ -52,10 +48,7 @@ export class StatsRoutes {
 
     fastify.get("/pod-usage", async (req, res) => {
       const user = await AuthGetLiveUser(req);
-      if (!user) {
-        return res.status(401).send({ error: "Unauthorized" });
-      }
-      if (!(await RequireScope(req, res, "stats:read"))) {
+      if (!RequireScopeForUser(user, res, "stats:read")) {
         return;
       }
       return SendConditionalJson(req, res, PodUsageStatsGetEtag(), async () => ({
@@ -65,10 +58,7 @@ export class StatsRoutes {
 
     fastify.get("/recommendation", async (req, res) => {
       const user = await AuthGetLiveUser(req);
-      if (!user) {
-        return res.status(401).send({ error: "Unauthorized" });
-      }
-      if (!(await RequireScope(req, res, "stats:read"))) {
+      if (!RequireScopeForUser(user, res, "stats:read")) {
         return;
       }
       const recommendation = await RecommendationGetCached();
@@ -89,10 +79,7 @@ export class StatsRoutes {
 
     fastify.post("/recommendation/regenerate", async (req, res) => {
       const user = await AuthGetLiveUser(req);
-      if (!user) {
-        return res.status(401).send({ error: "Unauthorized" });
-      }
-      if (!(await RequireAdmin(req, res))) {
+      if (!RequireScopeForUser(user, res, "admin")) {
         return;
       }
       if (!RecommendationIsEnabled()) {

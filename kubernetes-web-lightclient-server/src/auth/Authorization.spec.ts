@@ -6,6 +6,7 @@ import { AuthHasScope } from "@devopsplaybook.io/common-utils";
 import {
   RequireAdmin,
   RequireScope,
+  RequireScopeForUser,
   ScopeForKubectlCommand,
 } from "./Authorization";
 
@@ -47,6 +48,58 @@ describe("RequireScope", () => {
     const res = { sent: false };
     await expect(RequireAdmin({}, res)).resolves.toBe(true);
     expect(authHasScopeMock).toHaveBeenCalledWith({}, res, "admin");
+  });
+});
+
+describe("RequireScopeForUser", () => {
+  function mockRes() {
+    const res = { status: jest.fn(), send: jest.fn() };
+    res.status.mockReturnValue(res);
+    return res;
+  }
+
+  test("allows an admin regardless of scopes", () => {
+    const res = mockRes();
+    expect(
+      RequireScopeForUser({ role: "admin", scopes: [] }, res, "stats:read"),
+    ).toBe(true);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.send).not.toHaveBeenCalled();
+  });
+
+  test("allows a user holding the scope", () => {
+    const res = mockRes();
+    expect(
+      RequireScopeForUser(
+        { role: "user", scopes: ["stats:read"] },
+        res,
+        "stats:read",
+      ),
+    ).toBe(true);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  test("denies a user without the scope with the exact 403 body", () => {
+    const res = mockRes();
+    expect(
+      RequireScopeForUser(
+        { role: "user", scopes: ["k8s:read"] },
+        res,
+        "stats:read",
+      ),
+    ).toBe(false);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.send).toHaveBeenCalledWith({
+      error: "Access Denied",
+      code: "FORBIDDEN",
+    });
+  });
+
+  test("writes the 401 body when there is no user", () => {
+    const res = mockRes();
+    expect(RequireScopeForUser(null, res, "stats:read")).toBe(false);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.send).toHaveBeenCalledWith({ error: "Unauthorized" });
   });
 });
 

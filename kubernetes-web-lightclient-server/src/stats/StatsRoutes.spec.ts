@@ -12,6 +12,7 @@ const mockPodUsageStatsGet = jest.fn(async () => []);
 const mockStatsDataGetEtag = jest.fn(() => '"stats-test"');
 const mockPodResourcesGetEtag = jest.fn(() => '"pod-resources-test"');
 const mockPodUsageStatsGetEtag = jest.fn(() => '"pod-usage-test"');
+const mockNoteDemand = jest.fn();
 
 jest.mock("./StatsData", () => ({
   StatsDataGet: () => mockStatsDataGet(),
@@ -20,6 +21,7 @@ jest.mock("./StatsData", () => ({
   StatsDataGetEtag: () => mockStatsDataGetEtag(),
   PodResourcesGetEtag: () => mockPodResourcesGetEtag(),
   PodUsageStatsGetEtag: () => mockPodUsageStatsGetEtag(),
+  StatsDataMetricsNoteDemand: () => mockNoteDemand(),
 }));
 
 const mockRecommendationGenerate = jest.fn(async () => {});
@@ -50,7 +52,11 @@ describe("StatsRoutes", () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    authMock.mockResolvedValue({ id: "11111111-1111-4111-8111-111111111111" });
+    authMock.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "admin",
+      scopes: [],
+    });
     mockRecommendationIsEnabled.mockReturnValue(true);
     mockRecommendationIsGenerating.mockReturnValue(false);
     mockRecommendationGetCached.mockResolvedValue(null);
@@ -81,6 +87,97 @@ describe("StatsRoutes", () => {
   ])("GET %s returns 200 when authenticated", async (url) => {
     const res = await app.inject({ method: "GET", url });
     expect(res.statusCode).toBe(200);
+  });
+
+  test.each([
+    "/api/stats/nodes",
+    "/api/stats/pod-resources",
+    "/api/stats/pod-usage",
+    "/api/stats/recommendation",
+  ])("GET %s returns 403 without a matching scope", async (url) => {
+    authMock.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "user",
+      scopes: ["k8s:read"],
+    });
+    const res = await app.inject({ method: "GET", url });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: "Access Denied", code: "FORBIDDEN" });
+  });
+
+  test("GET /api/stats/nodes allows a user holding stats:read", async () => {
+    authMock.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "user",
+      scopes: ["stats:read"],
+    });
+    const res = await app.inject({ method: "GET", url: "/api/stats/nodes" });
+    expect(res.statusCode).toBe(200);
+  });
+
+  test("stats routes call AuthGetLiveUser once per request", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/stats/nodes" });
+    expect(res.statusCode).toBe(200);
+    expect(authMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("GET /api/stats/nodes notes demand before the 304 shortcut", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/stats/nodes",
+      headers: { "if-none-match": '"stats-test"' },
+    });
+    expect(res.statusCode).toBe(304);
+    expect(mockNoteDemand).toHaveBeenCalledTimes(1);
+  });
+
+  test("GET /api/stats/nodes does not note demand when denied", async () => {
+    authMock.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "user",
+      scopes: [],
+    });
+    const res = await app.inject({ method: "GET", url: "/api/stats/nodes" });
+    expect(res.statusCode).toBe(403);
+    expect(mockNoteDemand).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    "/api/stats/pod-resources",
+    "/api/stats/pod-usage",
+    "/api/stats/recommendation",
+  ])("GET %s does not note metrics demand", async (url) => {
+    const res = await app.inject({ method: "GET", url });
+    expect(res.statusCode).toBe(200);
+    expect(mockNoteDemand).not.toHaveBeenCalled();
+  });
+
+  test("POST regenerate requires the admin role or scope", async () => {
+    authMock.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "user",
+      scopes: ["stats:read"],
+    });
+    const denied = await app.inject({
+      method: "POST",
+      url: "/api/stats/recommendation/regenerate",
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toEqual({
+      error: "Access Denied",
+      code: "FORBIDDEN",
+    });
+
+    authMock.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "user",
+      scopes: ["admin"],
+    });
+    const allowed = await app.inject({
+      method: "POST",
+      url: "/api/stats/recommendation/regenerate",
+    });
+    expect(allowed.statusCode).toBe(202);
   });
 
   test("POST regenerate returns 401 when unauthenticated", async () => {

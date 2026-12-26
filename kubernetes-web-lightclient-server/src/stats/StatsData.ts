@@ -1,6 +1,7 @@
 import { Span } from "@opentelemetry/api";
 import { Config } from "../Config";
 import {
+  StatsDataMetricsNoteDemand,
   StatsDataMetricsRunCapture,
   StatsDataMetricsSetup,
   StatsDataMetricsReconfigure,
@@ -21,6 +22,7 @@ import { StatsDataUtilsInit, kubernetesCommand } from "./StatsDataUtils";
 export {
   StatsDataGet,
   StatsDataGetEtag,
+  StatsDataMetricsNoteDemand,
   PodResourcesGet,
   PodResourcesGetEtag,
   PodUsageStatsGet,
@@ -82,7 +84,7 @@ async function ExecuteInitialCapture(config: Config): Promise<void> {
   try {
     await Promise.race([
       Promise.allSettled([
-        StatsDataMetricsRunCapture(config),
+        StatsDataMetricsRunCapture(config, "initial"),
         StatsDataPodUsageRunCapture(config),
       ]),
       deadlinePromise,
