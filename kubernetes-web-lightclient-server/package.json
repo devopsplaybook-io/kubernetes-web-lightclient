@@ -1,6 +1,6 @@
 {
   "name": "kubernetes-web-lightclient-server",
-  "version": "0.23.0",
+  "version": "0.23.1",
   "author": "",
   "license": "MIT",
   "engines": {
@@ -16,25 +16,25 @@
     "dev:test": "NODE_ENV=dev jest --watch --config='jest.config.js'"
   },
   "dependencies": {
-    "@devopsplaybook.io/common-utils": "^2.24.0",
-    "@devopsplaybook.io/otel-utils-fastify": "^1.15.0",
+    "@devopsplaybook.io/common-utils": "^2.25.0",
+    "@devopsplaybook.io/otel-utils-fastify": "^1.16.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/static": "^11.0.0",
-    "fastify": "^5.12.9",
+    "fastify": "^5.12.10",
     "fs-extra": "^11.4.1",
-    "node-cron": "^4.6.0",
-    "@devopsplaybook.io/otel-utils": "^1.22.0"
+    "node-cron": "^4.7.0",
+    "@devopsplaybook.io/otel-utils": "^1.22.2"
   },
   "devDependencies": {
-    "@opentelemetry/sdk-trace": "^3.1.2",
-    "@swc/core": "^1.16.30",
+    "@opentelemetry/sdk-trace": "^3.2.0",
+    "@swc/core": "^1.16.32",
     "@swc/jest": "^0.2.39",
     "@types/fs-extra": "^11.0.4",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.12",
     "jest": "^30.5.2",
-    "oxlint": "^1.98.0",
-    "tsx": "^4.23.16",
-    "typescript": "^7.0.2"
+    "oxlint": "^1.100.0",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2"
   }
 }
