@@ -209,5 +209,109 @@ describe("kubernetes list access denial", () => {
     expect(ctx.availableTypes).toEqual([{ id: "pod" }]);
     expect(ctx.namespaceStore.loadNamespaces).toHaveBeenCalledTimes(1);
     expect(ctx.accessError).toBeNull();
+    // The catalog is memoized: page loads must not force-refresh it.
+    expect(resourceMock.getAvailableTypes).toHaveBeenCalledTimes(1);
+    expect(resourceMock.getAvailableTypes).toHaveBeenCalledWith();
+    expect(store.loadSelectedTypes).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the cached path when switching object type", () => {
+    const refreshType = vi.fn();
+    const invalidateAndRefresh = vi.fn();
+    const store = {
+      setFilterNamespace: vi.fn(),
+      refreshType,
+      invalidateAndRefresh,
+    };
+    vi.stubGlobal("KubernetesObjectStore", () => store);
+    vi.stubGlobal("useRouter", () => ({ replace: vi.fn() }));
+    vi.stubGlobal("useRoute", () => ({
+      path: "/kubernetes",
+      query: { objectType: "deployment" },
+    }));
+    const ctx = {
+      drilldown: null,
+      availableTypes: [],
+      selectedNamespace: "*",
+      searchFilter: "",
+      kubernetesObjectStore: store,
+    };
+
+    (KubernetesPage as any).watch.objectType.call(ctx, "deployment");
+
+    expect(refreshType).toHaveBeenCalledWith("deployment");
+    expect(invalidateAndRefresh).not.toHaveBeenCalled();
+  });
+
+  it("uses the cached path when leaving a workload drill-down", () => {
+    const refreshType = vi.fn();
+    const invalidateAndRefresh = vi.fn();
+    const store = {
+      setFilterNamespace: vi.fn(),
+      setFilterKeyword: vi.fn(),
+      refreshType,
+      invalidateAndRefresh,
+    };
+    vi.stubGlobal("KubernetesObjectStore", () => store);
+    const ctx = {
+      drilldownKey: "pod/prod/web-1",
+      drilldown: { kind: "pod", namespace: "prod", name: "web-1" },
+      objectType: "pod",
+      selectedNamespace: "prod",
+      searchFilter: "",
+      kubernetesObjectStore: store,
+    };
+
+    methods.applyDrilldownFromRoute.call(ctx, {
+      objectType: "deployment",
+      namespace: "prod",
+    });
+
+    expect(refreshType).toHaveBeenCalledWith("deployment");
+    expect(invalidateAndRefresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps polling refresh non-forced and forces only on the refresh control", () => {
+    const refreshLast = vi.fn();
+    const invalidateAndRefresh = vi.fn();
+    vi.stubGlobal("KubernetesObjectStore", () => ({
+      refreshLast,
+      invalidateAndRefresh,
+    }));
+    const ctx = {
+      objectType: "pod",
+      drilldown: null,
+      $refs: {},
+    };
+
+    methods.refreshObject.call(ctx);
+    expect(refreshLast).toHaveBeenCalledTimes(1);
+    expect(invalidateAndRefresh).not.toHaveBeenCalled();
+
+    methods.forceRefreshObject.call(ctx);
+    expect(invalidateAndRefresh).toHaveBeenCalledWith("pod");
+    expect(refreshLast).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the drill-down refresh view in charge for both refresh actions", () => {
+    const refreshLast = vi.fn();
+    const invalidateAndRefresh = vi.fn();
+    vi.stubGlobal("KubernetesObjectStore", () => ({
+      refreshLast,
+      invalidateAndRefresh,
+    }));
+    const workloadRefresh = vi.fn();
+    const ctx = {
+      objectType: "pod",
+      drilldown: { kind: "pod", namespace: "prod", name: "web-1" },
+      $refs: { workloadView: { refresh: workloadRefresh } },
+    };
+
+    methods.refreshObject.call(ctx);
+    methods.forceRefreshObject.call(ctx);
+
+    expect(workloadRefresh).toHaveBeenCalledTimes(2);
+    expect(refreshLast).not.toHaveBeenCalled();
+    expect(invalidateAndRefresh).not.toHaveBeenCalled();
   });
 });

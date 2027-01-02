@@ -9,9 +9,6 @@ import { CurrentUserStore } from "~~/stores/CurrentUserStore";
 import axios from "axios";
 import { UtilsDecompressData } from "~/services/Utils";
 
-// Set of type IDs that should bypass the server cache on next fetch
-const _forceRefreshTypes = new Set<string>();
-
 // Map from old-style data keys (e.g. 'pods') to new type IDs (e.g. 'pod')
 const OLD_KEY_TO_TYPE: { [key: string]: string } = {
   pods: "pod",
@@ -48,6 +45,15 @@ for (const [oldKey, typeId] of Object.entries(OLD_KEY_TO_TYPE)) {
 const STALE_RETRY_MAX_ATTEMPTS = 3;
 const STALE_RETRY_DELAY_MS = 2000;
 
+const CLUSTER_SCOPED_TYPES = new Set<string>([
+  "namespace",
+  "node",
+  "pv",
+  "clusterrole",
+  "clusterrolebinding",
+  "customresourcedefinition",
+]);
+
 export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
   state: () => {
     // Pre-initialize all old-style data keys as empty arrays so per-type components
@@ -62,7 +68,6 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
       selectedTypes: [] as string[],
       filter: { keyword: "", namespace: "" },
       lastCall: { payload: {} as any, type: "" },
-      loading: false,
       hasEverLoaded: false,
       // Scope (or "admin-role") required by the last 403, if any
       permissionError: null as string | null,
@@ -74,11 +79,19 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
       cachedAtByType: {} as { [key: string]: string },
       statusByType: {} as { [key: string]: string },
       _pendingCacheRequests: {} as { [key: string]: boolean },
+      _forceAfterPending: {} as { [key: string]: boolean },
       _staleRetryCounts: {} as { [key: string]: number },
+      _staleRetryTimers: {} as {
+        [key: string]: ReturnType<typeof setTimeout> | null;
+      },
     };
   },
 
-  getters: {},
+  getters: {
+    loading(state): boolean {
+      return Object.values(state.loadingTypes).some(Boolean);
+    },
+  },
 
   actions: {
     // Backward-compatible getter methods for original per-type components
@@ -249,25 +262,58 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
         await this.getObject(this.lastCall.type, this.lastCall.payload);
       }
     },
+    defaultListPayload(type: string) {
+      return {
+        object: type,
+        command: "get",
+        argument: CLUSTER_SCOPED_TYPES.has(type) ? "" : "-A",
+      };
+    },
     /**
-     * Mark a type for forced server-cache invalidation and trigger a refresh.
-     * Call this after mutating operations (delete, scale, rollout restart, …).
+     * Cached reload of a type's full list (type switches, polling, leaving a
+     * drill-down). Never bypasses the server cache, even for admins.
+     */
+    async refreshType(type: string) {
+      this._cancelTypeRetry(type);
+      this._staleRetryCounts[type] = 0;
+      this.permissionError = null;
+      await this.getObject(type, this.defaultListPayload(type));
+    },
+    /**
+     * Forced server-cache invalidation and refresh. Used after mutating
+     * operations (delete, scale, rollout restart, …) and by the explicit
+     * refresh action; the server only honours ?force=true for admins.
      */
     async invalidateAndRefresh(type: string) {
-      _forceRefreshTypes.add(type);
+      this._cancelTypeRetry(type);
       // A user-triggered load restarts the background-refresh budget
       this._staleRetryCounts[type] = 0;
       this.permissionError = null;
-      this.loading = true;
-      // Build a standard get payload for the type
       const typeInfo =
         (this as any).lastCall?.type === type
           ? (this as any).lastCall.payload
-          : { object: type, command: "get", argument: "-A" };
-      await this.getObject(type, typeInfo);
+          : this.defaultListPayload(type);
+      await this.getObject(type, typeInfo, { force: true });
     },
-    setLoading(value: boolean) {
-      this.loading = value;
+    _cancelTypeRetry(type: string) {
+      const timer = this._staleRetryTimers[type];
+      if (timer) {
+        clearTimeout(timer);
+      }
+      delete this._staleRetryTimers[type];
+    },
+    _scheduleTypeRetry(type: string): boolean {
+      this._cancelTypeRetry(type);
+      const attempts = this._staleRetryCounts[type] ?? 0;
+      if (attempts >= STALE_RETRY_MAX_ATTEMPTS) {
+        return false;
+      }
+      this._staleRetryCounts[type] = attempts + 1;
+      this._staleRetryTimers[type] = setTimeout(() => {
+        delete this._staleRetryTimers[type];
+        this.getObjectCached(type);
+      }, STALE_RETRY_DELAY_MS);
+      return true;
     },
     clearPermissionError() {
       this.permissionError = null;
@@ -280,7 +326,7 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
       this.permissionError = denial.scope || "k8s:read";
       return true;
     },
-    async getObject(type: string, payload: any) {
+    async getObject(type: string, payload: any, options?: { force?: boolean }) {
       this.lastCall.type = type;
       this.lastCall.payload = payload;
 
@@ -292,22 +338,19 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
           payload.argument === undefined ||
           payload.argument === null)
       ) {
-        return this.getObjectCached(type);
+        return this.getObjectCached(type, options?.force === true);
       }
 
       // For other commands (describe, delete, etc.), use existing POST endpoint
-      this.loading = true;
       this.loadingTypes[type] = true;
       this.getObjectFull(type, payload)
         .then(async () => {
-          this.loading = false;
           this.hasEverLoaded = true;
           this.permissionError = null;
           delete this.loadErrors[type];
           return this.applyFilter(type);
         })
         .catch(async (error) => {
-          this.loading = false;
           if (await handleStaleObjectError(error, type)) {
             return;
           }
@@ -322,25 +365,25 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
         });
     },
 
-    async getObjectCached(type: string) {
-      // Prevent duplicate in-flight requests for the same type
+    async getObjectCached(type: string, forceRequested: boolean = false) {
+      // Prevent duplicate in-flight requests for the same type; an explicit
+      // forced request is queued to run once the pending one settles.
       if (this._pendingCacheRequests[type]) {
+        if (forceRequested) {
+          this._forceAfterPending[type] = true;
+        }
         return;
       }
 
       this._pendingCacheRequests[type] = true;
-      this.loading = true;
+      this._cancelTypeRetry(type);
       this.loadingTypes[type] = true;
 
-      const requested = _forceRefreshTypes.has(type);
-      if (requested) {
-        _forceRefreshTypes.delete(type);
-      }
       // The server only honours ?force=true for admins (it clears the shared
       // cache and runs a synchronous kubectl get). Non-admins still reload,
       // just without server-side cache invalidation, so they are not sent a
       // forced URL that would be rejected with 403.
-      const force = requested && CurrentUserStore().hasAdminScope;
+      const force = forceRequested && CurrentUserStore().hasAdminScope;
 
       try {
         const url = await ResourceService.getDataUrl(type, force);
@@ -363,15 +406,22 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
           this.hasEverLoaded = true;
           this.permissionError = null;
           delete this.loadErrors[type];
-          this.loading = false;
-          const attempts = this._staleRetryCounts[type] ?? 0;
-          if (attempts < STALE_RETRY_MAX_ATTEMPTS) {
-            this._staleRetryCounts[type] = attempts + 1;
-            setTimeout(() => {
-              if (this.lastCall.type === type) {
-                this.getObjectCached(type);
-              }
-            }, STALE_RETRY_DELAY_MS);
+          if (!this._scheduleTypeRetry(type)) {
+            this.loadingTypes[type] = false;
+          }
+          return;
+        }
+
+        // No usable payload yet (e.g. "loading"): keep the type loading and
+        // retry within the budget so the spinner cannot hang forever.
+        if (
+          status === "loading" ||
+          (status !== "fresh" && status !== "stale") ||
+          data === undefined ||
+          data === null
+        ) {
+          if (!this._scheduleTypeRetry(type)) {
+            this.loadingTypes[type] = false;
           }
           return;
         }
@@ -389,33 +439,27 @@ export const KubernetesObjectStore = defineStore("KubernetesObjectStore", {
 
         if (status === "fresh") {
           this._staleRetryCounts[type] = 0;
-          this.loading = false;
-        } else if (status === "stale") {
-          // Background refresh is in progress; retry after a short delay,
-          // bounded so a persistently failing backend cannot spin forever
-          const attempts = this._staleRetryCounts[type] ?? 0;
-          if (attempts < STALE_RETRY_MAX_ATTEMPTS) {
-            this._staleRetryCounts[type] = attempts + 1;
-            setTimeout(() => {
-              if (this.lastCall.type === type) {
-                this.getObjectCached(type);
-              }
-            }, STALE_RETRY_DELAY_MS);
-          } else {
-            this.loading = false;
-          }
+          this._cancelTypeRetry(type);
+          this.loadingTypes[type] = false;
+        } else if (!this._scheduleTypeRetry(type)) {
+          // Stale with the background-refresh retry budget exhausted: settle
+          // as a terminal state instead of spinning forever.
+          this.loadingTypes[type] = false;
         }
-        // If status is "loading" (no cache yet), keep loading=true
-        // The refresh interval or next user action will retry
       } catch (error) {
-        this.loading = false;
+        this._cancelTypeRetry(type);
+        this._staleRetryCounts[type] = 0;
         if (!this.recordPermissionError(error)) {
           this.loadErrors[type] = `Could not load ${type} data.`;
           console.error(error);
         }
+        this.loadingTypes[type] = false;
       } finally {
         this._pendingCacheRequests[type] = false;
-        this.loadingTypes[type] = false;
+        if (this._forceAfterPending[type]) {
+          delete this._forceAfterPending[type];
+          await this.getObjectCached(type, true);
+        }
       }
     },
     async getObjectFull(type: string, payload: any) {

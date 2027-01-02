@@ -296,7 +296,6 @@ describe("KubernetesObjectStore cache freshness", () => {
       },
     });
     const store = KubernetesObjectStore();
-    store.lastCall.type = "pod";
 
     await store.getObjectCached("pod");
 
@@ -304,14 +303,256 @@ describe("KubernetesObjectStore cache freshness", () => {
     expect(store.data.pod).toEqual([]);
     expect(store.statusByType.pod).toBe("expired");
     expect(store.cachedAtByType.pod).toBe("2026-12-03T10:00:00Z");
-    expect(store.loading).toBe(false);
+    // A retry is pending, so the type stays loading.
+    expect(store.loadingTypes.pod).toBe(true);
+    expect(store.loading).toBe(true);
     expect(store.hasEverLoaded).toBe(true);
     expect(store.loadErrors.pod).toBeUndefined();
 
-    // The bounded retry fires after the 2s delay.
+    // The bounded retries fire after each 2s delay, then settle.
     axiosGet.mockClear();
     await vi.advanceTimersByTimeAsync(2000);
     expect(axiosGet).toHaveBeenCalledTimes(1);
+    expect(store.loadingTypes.pod).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(axiosGet).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(axiosGet).toHaveBeenCalledTimes(3);
+    expect(store.loadingTypes.pod).toBe(false);
+    expect(store.loading).toBe(false);
+
+    // Budget exhausted: no further background retries.
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(axiosGet).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps loading while the backend answers loading and gives up after the budget", async () => {
+    vi.useFakeTimers();
+    axiosGet.mockResolvedValue({ data: { status: "loading" } });
+    const store = KubernetesObjectStore();
+
+    await store.getObjectCached("pod");
+
+    expect(store.statusByType.pod).toBe("loading");
+    expect(store.loadingTypes.pod).toBe(true);
+    expect(store.loading).toBe(true);
+
+    axiosGet.mockClear();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(axiosGet).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(axiosGet).toHaveBeenCalledTimes(3);
+    expect(store.loadingTypes.pod).toBe(false);
+    expect(store.loading).toBe(false);
+  });
+});
+
+describe("KubernetesObjectStore overlapping per-type requests", () => {
+  const axiosGet = axios.get as unknown as ReturnType<typeof vi.fn>;
+  const getDataUrl = ResourceService.getDataUrl as unknown as ReturnType<
+    typeof vi.fn
+  >;
+
+  function cachedResponse(items: any[]) {
+    return { data: { data: JSON.stringify({ items }), status: "fresh" } };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  beforeEach(() => {
+    getDataUrl.mockImplementation(
+      async (type: string) => `http://api/resources/data/${type}`,
+    );
+  });
+
+  it("keeps global loading true until every in-flight type settles", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const podDeferred = deferred<any>();
+    const deploymentDeferred = deferred<any>();
+    axiosGet.mockImplementation((url: string) =>
+      url.endsWith("/pod") ? podDeferred.promise : deploymentDeferred.promise,
+    );
+    const store = KubernetesObjectStore();
+
+    const podRequest = store.getObjectCached("pod");
+    const deploymentRequest = store.getObjectCached("deployment");
+    expect(store.loadingTypes.pod).toBe(true);
+    expect(store.loadingTypes.deployment).toBe(true);
+    expect(store.loading).toBe(true);
+
+    podDeferred.resolve(cachedResponse([{ metadata: { name: "pod-a" } }]));
+    await podRequest;
+    expect(store.loadingTypes.pod).toBe(false);
+    expect(store.loadingTypes.deployment).toBe(true);
+    expect(store.loading).toBe(true);
+
+    deploymentDeferred.reject(new Error("network down"));
+    await deploymentRequest;
+    expect(store.loadingTypes.deployment).toBe(false);
+    expect(store.loading).toBe(false);
+    expect(store.loadErrors.deployment).toBe(
+      "Could not load deployment data.",
+    );
+    expect(store.loadErrors.pod).toBeUndefined();
+    errorSpy.mockRestore();
+  });
+
+  it("keeps retrying the original type after the user switched object type", async () => {
+    vi.useFakeTimers();
+    let podCalls = 0;
+    axiosGet.mockImplementation(async (url: string) => {
+      if (url.endsWith("/pod")) {
+        podCalls += 1;
+        if (podCalls === 1) {
+          return {
+            data: {
+              data: JSON.stringify({
+                items: [{ metadata: { name: "old-pod" } }],
+              }),
+              cachedAt: "2026-12-03T10:00:00Z",
+              status: "stale",
+            },
+          };
+        }
+        return cachedResponse([{ metadata: { name: "new-pod" } }]);
+      }
+      return cachedResponse([{ metadata: { name: "deploy-a" } }]);
+    });
+    const store = KubernetesObjectStore();
+
+    await store.getObject("pod", store.defaultListPayload("pod"));
+    expect(store.statusByType.pod).toBe("stale");
+    expect(store.loadingTypes.pod).toBe(true);
+    expect(store.lastCall.type).toBe("pod");
+
+    await store.getObject(
+      "deployment",
+      store.defaultListPayload("deployment"),
+    );
+    expect(store.lastCall.type).toBe("deployment");
+    expect(store.loadingTypes.deployment).toBe(false);
+    expect(store.loadingTypes.pod).toBe(true);
+    expect(store.loading).toBe(true);
+
+    // The pod retry fires even though the user is now viewing deployments.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(podCalls).toBe(2);
+    expect(store.statusByType.pod).toBe("fresh");
+    expect(store.loadingTypes.pod).toBe(false);
+    expect(store.dataFull.pod.map((pod: any) => pod.metadata.name)).toEqual([
+      "new-pod",
+    ]);
+    expect(
+      store.dataFull.deployment.map((item: any) => item.metadata.name),
+    ).toEqual(["deploy-a"]);
+    expect(store.loading).toBe(false);
+  });
+
+  it("cancels a pending retry and clears loading on a terminal error", async () => {
+    vi.useFakeTimers();
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    axiosGet
+      .mockResolvedValueOnce({
+        data: {
+          data: JSON.stringify({
+            items: [{ metadata: { name: "old-pod" } }],
+          }),
+          cachedAt: "2026-12-03T10:00:00Z",
+          status: "stale",
+        },
+      })
+      .mockRejectedValueOnce(new Error("network down"));
+    const store = KubernetesObjectStore();
+
+    await store.getObjectCached("pod");
+    expect(store.loadingTypes.pod).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(axiosGet).toHaveBeenCalledTimes(2);
+    expect(store.loadingTypes.pod).toBe(false);
+    expect(store.loading).toBe(false);
+    expect(store.loadErrors.pod).toBe("Could not load pod data.");
+
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(axiosGet).toHaveBeenCalledTimes(2);
+    errorSpy.mockRestore();
+  });
+
+  it("cancels the pending retry when refreshType reloads the type", async () => {
+    vi.useFakeTimers();
+    axiosGet
+      .mockResolvedValueOnce({
+        data: {
+          data: JSON.stringify({ items: [] }),
+          cachedAt: "2026-12-03T10:00:00Z",
+          status: "stale",
+        },
+      })
+      .mockResolvedValue(cachedResponse([{ metadata: { name: "pod-a" } }]));
+    const store = KubernetesObjectStore();
+
+    await store.getObjectCached("pod");
+    expect(store.loadingTypes.pod).toBe(true);
+
+    await store.refreshType("pod");
+    expect(store.statusByType.pod).toBe("fresh");
+    expect(store.loadingTypes.pod).toBe(false);
+
+    axiosGet.mockClear();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending retry when invalidateAndRefresh is called", async () => {
+    vi.useFakeTimers();
+    axiosGet
+      .mockResolvedValueOnce({
+        data: {
+          data: JSON.stringify({ items: [] }),
+          cachedAt: "2026-12-03T10:00:00Z",
+          status: "stale",
+        },
+      })
+      .mockResolvedValue(cachedResponse([{ metadata: { name: "pod-a" } }]));
+    const store = KubernetesObjectStore();
+
+    await store.getObjectCached("pod");
+    expect(store.loadingTypes.pod).toBe(true);
+
+    await store.invalidateAndRefresh("pod");
+    expect(store.statusByType.pod).toBe("fresh");
+    expect(store.loadingTypes.pod).toBe(false);
+
+    axiosGet.mockClear();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it("uses the cached path for non-cluster-scoped default list payloads", () => {
+    const store = KubernetesObjectStore();
+    expect(store.defaultListPayload("pod")).toEqual({
+      object: "pod",
+      command: "get",
+      argument: "-A",
+    });
+    expect(store.defaultListPayload("namespace")).toEqual({
+      object: "namespace",
+      command: "get",
+      argument: "",
+    });
+    expect(store.defaultListPayload("customresourcedefinition")).toEqual({
+      object: "customresourcedefinition",
+      command: "get",
+      argument: "",
+    });
   });
 });
 
@@ -347,5 +588,69 @@ describe("KubernetesObjectStore forced cache refresh", () => {
 
     expect(getDataUrl).toHaveBeenCalledWith("pod", false);
     expect(getDataUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the cached path for admin type switches (refreshType)", async () => {
+    mockCurrentUser.hasAdminScope = true;
+    const store = KubernetesObjectStore();
+
+    await store.refreshType("pod");
+
+    expect(getDataUrl).toHaveBeenCalledWith("pod", false);
+    expect(getDataUrl).not.toHaveBeenCalledWith("pod", true);
+  });
+
+  it("never forces for a non-admin type switch (refreshType)", async () => {
+    mockCurrentUser.hasAdminScope = false;
+    const store = KubernetesObjectStore();
+
+    await store.refreshType("pod");
+
+    expect(getDataUrl).toHaveBeenCalledWith("pod", false);
+    expect(getDataUrl).not.toHaveBeenCalledWith("pod", true);
+  });
+
+  it("queues a forced refresh behind a pending request for the same type", async () => {
+    mockCurrentUser.hasAdminScope = true;
+    let resolveFirst!: (value: any) => void;
+    let resolveSecond!: (value: any) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const second = new Promise((resolve) => {
+      resolveSecond = resolve;
+    });
+    axiosGet
+      .mockImplementationOnce(() => first)
+      .mockImplementationOnce(() => second);
+    const store = KubernetesObjectStore();
+
+    const pending = store.getObjectCached("pod");
+    await vi.waitFor(() => expect(axiosGet).toHaveBeenCalledTimes(1));
+    expect(getDataUrl).toHaveBeenCalledTimes(1);
+    expect(getDataUrl).toHaveBeenLastCalledWith("pod", false);
+
+    const queued = store.getObjectCached("pod", true);
+    await queued;
+    expect(getDataUrl).toHaveBeenCalledTimes(1);
+
+    resolveFirst({
+      data: { data: JSON.stringify({ items: [] }), status: "fresh" },
+    });
+    await vi.waitFor(() => expect(getDataUrl).toHaveBeenCalledTimes(2));
+    expect(getDataUrl).toHaveBeenLastCalledWith("pod", true);
+
+    resolveSecond({
+      data: {
+        data: JSON.stringify({ items: [{ metadata: { name: "fresh-pod" } }] }),
+        status: "fresh",
+      },
+    });
+    await pending;
+    expect(store.dataFull.pod.map((pod: any) => pod.metadata.name)).toEqual([
+      "fresh-pod",
+    ]);
+    expect(store.loadingTypes.pod).toBe(false);
+    expect(store.loading).toBe(false);
   });
 });

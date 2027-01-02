@@ -36,7 +36,7 @@
         <i
           class="bi bi-arrow-clockwise"
           :class="{ spin: kubernetesObjectStore.loading }"
-          v-on:click="refreshObject()"
+          v-on:click="forceRefreshObject()"
         ></i>
         <small
           v-if="dataAgeLabel"
@@ -445,8 +445,8 @@ export default {
         query,
       });
 
-      // Force a fresh fetch when switching object type
-      KubernetesObjectStore().invalidateAndRefresh(newType);
+      // Load the new type through the shared cache (no forced refresh)
+      KubernetesObjectStore().refreshType(newType);
     },
   },
   methods: {
@@ -455,9 +455,9 @@ export default {
       this.accessError = null;
       this.kubernetesObjectStore.clearPermissionError();
 
-      // Load available types and user selections
+      // Load available types and user selections (catalog is memoized)
       try {
-        this.availableTypes = await ResourceService.getAvailableTypes(true);
+        this.availableTypes = await ResourceService.getAvailableTypes();
         await KubernetesObjectStore().loadSelectedTypes();
         this.typesLoaded = true;
       } catch (e) {
@@ -574,7 +574,7 @@ export default {
       );
       this.kubernetesObjectStore.setFilterKeyword(this.searchFilter);
       ListPaginationService.reset(type);
-      KubernetesObjectStore().invalidateAndRefresh(type);
+      KubernetesObjectStore().refreshType(type);
     },
     exitDrilldown() {
       if (!this.drilldown) {
@@ -613,6 +613,13 @@ export default {
         return;
       }
       KubernetesObjectStore().refreshLast();
+    },
+    forceRefreshObject() {
+      if (this.drilldown && this.$refs.workloadView) {
+        this.$refs.workloadView.refresh();
+        return;
+      }
+      KubernetesObjectStore().invalidateAndRefresh(this.objectType);
     },
     onKeywordChanged: debounce(async function (e) {
       KubernetesObjectStore().setFilterKeyword(this.searchFilter);
