@@ -12,8 +12,14 @@ export interface ResourceType {
   deletable: boolean;
 }
 
+export interface UserSelections {
+  selectedIds: string[];
+  listPreferences: Record<string, ListPreference>;
+}
+
 export class ResourceService {
   private static availableTypesPromise: Promise<ResourceType[]> | null = null;
+  private static selectionsPromise: Promise<UserSelections> | null = null;
 
   /**
    * Resource catalog, memoized for the palette and the details dialog. Pass
@@ -46,12 +52,38 @@ export class ResourceService {
     ResourceService.availableTypesPromise = null;
   }
 
+  /**
+   * User selections payload, memoized so the store and the list preferences
+   * service share a single GET per page load.
+   */
+  static async getSelections(): Promise<UserSelections> {
+    if (!ResourceService.selectionsPromise) {
+      const request = (async () => {
+        const response = await axios.get(
+          `${(await Config.get()).SERVER_URL}/resources/selections`,
+          await AuthService.getAuthHeader(),
+        );
+        const data = response.data || {};
+        return {
+          selectedIds: data.selectedIds || [],
+          listPreferences: data.listPreferences || {},
+        };
+      })();
+      ResourceService.selectionsPromise = request.catch((error) => {
+        ResourceService.selectionsPromise = null;
+        throw error;
+      });
+    }
+    return ResourceService.selectionsPromise;
+  }
+
+  /** Drop the memoized selections payload (used by tests and after saves). */
+  static clearSelectionsCache(): void {
+    ResourceService.selectionsPromise = null;
+  }
+
   static async getUserSelections(): Promise<string[]> {
-    const response = await axios.get(
-      `${(await Config.get()).SERVER_URL}/resources/selections`,
-      await AuthService.getAuthHeader(),
-    );
-    return response.data.selectedIds || [];
+    return (await ResourceService.getSelections()).selectedIds;
   }
 
   static async saveUserSelections(selectedIds: string[]): Promise<void> {
@@ -60,16 +92,13 @@ export class ResourceService {
       { selectedIds },
       await AuthService.getAuthHeader(),
     );
+    ResourceService.clearSelectionsCache();
   }
 
   static async getUserListPreferences(): Promise<
     Record<string, ListPreference>
   > {
-    const response = await axios.get(
-      `${(await Config.get()).SERVER_URL}/resources/selections`,
-      await AuthService.getAuthHeader(),
-    );
-    return response.data.listPreferences || {};
+    return (await ResourceService.getSelections()).listPreferences;
   }
 
   static async saveUserListPreferences(
@@ -80,6 +109,7 @@ export class ResourceService {
       { listPreferences },
       await AuthService.getAuthHeader(),
     );
+    ResourceService.clearSelectionsCache();
   }
 
   static async refreshTypes(): Promise<ResourceType[]> {
@@ -88,7 +118,9 @@ export class ResourceService {
       {},
       await AuthService.getAuthHeader(),
     );
-    return response.data.types || [];
+    const types: ResourceType[] = response.data.types || [];
+    ResourceService.availableTypesPromise = Promise.resolve(types);
+    return types;
   }
 
   static async getDataUrl(
