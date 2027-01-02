@@ -20,10 +20,23 @@ kubectl kustomize . | kubectl apply -f -
 
 ## RBAC (least privilege)
 
-The service account is bound to the ClusterRole `kubernetes-web-lightclient-role` in [rbac.yaml](kubernetes-web-lightclient/base/rbac.yaml). The read rules enumerate the built-in API groups the app lists instead of the previous `apiGroups: ["*"], resources: ["*"]` wildcard, so the service account is no longer granted every resource in the cluster.
+The service account is bound to the ClusterRole `kubernetes-web-lightclient-role` in [rbac.yaml](kubernetes-web-lightclient/base/rbac.yaml). The role follows least privilege and enumerates resources per API group instead of using `apiGroups: ["*"], resources: ["*"]`:
 
+- **Read**: `get` and `list` only. The app never runs `kubectl watch`, so no rule grants `watch`.
 - **Custom resources**: to list a CRD, add a rule for its API group and plural resource name (see the comment in `rbac.yaml`). Without it, the type is still scanned but the list request is forbidden.
-- **Secrets**: Secret read (`get`/`list`/`watch`) lives in its own, commented rule. It powers the redacted Secret list and the admin-gated Secret reveal. Remove that rule to deny all Secret access; the app then returns `403` for Secret lists and reveals.
+- **Delete**: `delete` is granted on `pods` only by default, matching the shipped `ALLOWED_DELETABLE_OBJECTS=pod` value and the server default. To delete another object type, add it to `ALLOWED_DELETABLE_OBJECTS` (app object type ids such as `deployment`, `pvc`, `pv`) **and** uncomment the matching opt-in rule in `rbac.yaml`; the application `admin` scope is still required.
+- **Workload mutations**: `patch`/`update` on deployments, deployments/scale, daemonsets and statefulsets, plus `create` on jobs, back the `rollout restart`, `scale` and `create job` commands. The app gates all of them behind the `k8s:write` scope; remove a rule to disable that operation at the cluster level.
+- **Secrets**: Secret read (`get`/`list`) lives in its own rule. It powers the redacted Secret list and the admin-gated Secret reveal. Remove that rule to deny all Secret access; the app then returns `403` for Secret lists and reveals.
+
+## Configuration and secrets
+
+The example ConfigMap holds non-sensitive settings only. Any credential (`JWT_KEY`, `DATABASE_POSTGRES_PASSWORD`, `OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER`, `LLM_API_KEY`, `NOTIFICATIONS_TOKEN`) must be provided from a Secret, not committed in the ConfigMap. The base [deployment.yaml](kubernetes-web-lightclient/base/deployment.yaml) loads an optional Secret named `kubernetes-web-lightclient-secrets` through `envFrom.secretRef` with `optional: true`, so the default deployment deploys and starts without it. Create the Secret with the setting name as the key when you need to inject a credential; environment variables take precedence over `config.json`:
+
+```bash
+kubectl create secret generic kubernetes-web-lightclient-secrets \
+  -n kubernetes-web-lightclient \
+  --from-literal=OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER="Bearer <token>"
+```
 
 ## Client IP (`TRUST_PROXY`)
 

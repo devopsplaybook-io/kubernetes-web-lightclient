@@ -28,7 +28,7 @@ This client is meant to be deployed with Kubernetes. Here is an example YAML fil
 
 **Notes:**
 
-- The service account is bound to the scoped ClusterRole `kubernetes-web-lightclient-role` shipped in [rbac.yaml](docs/deployments/kubernetes/kubernetes-web-lightclient/base/rbac.yaml); adjust its rules as needed.
+- The service account is bound to the least-privilege ClusterRole `kubernetes-web-lightclient-role` shipped in [rbac.yaml](docs/deployments/kubernetes/kubernetes-web-lightclient/base/rbac.yaml): it grants `get`/`list` only (no `watch`) on the listed API groups, pod deletion only by default, and workload mutation rules (`rollout restart`, `scale`, `create job`) gated by the `k8s:write` scope. Adjust its rules as needed; see the [RBAC notes](docs/deployments/kubernetes/README.md#rbac-least-privilege).
 - `APPLICATION_TITLE` is an optional name that can be given to the instance.
 - For the Stats page to be fully functional (CPU/memory usage metrics), the [Kubernetes Metrics Server](https://github.com/kubernetes-sigs/metrics-server) must be installed in the cluster.
 - An optional ingress [NetworkPolicy](docs/deployments/kubernetes/kubernetes-web-lightclient/optional/networkpolicy.yaml) is provided; it is not applied by default because ingress-controller labels differ per cluster — adapt the selectors and apply it explicitly. The [deployment hardening notes](docs/deployments/kubernetes/README.md#resource-sizing-and-hardening) cover volume ownership, the read-only root filesystem and memory sizing.
@@ -51,12 +51,12 @@ kubectl kustomize . | kubectl apply -f -
 
 ## Releases and image tags
 
-The current release is `0.66.0` (server `0.24.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
+The current release is `0.67.0` (server `0.24.0`); the container image is `devopsplaybookio/kubernetes-web-lightclient`.
 
 - Every pull request publishes an immutable build tagged `beta-pr-<n>` and also advances the moving `beta` tag to that build, so a change can be tested before it is merged.
-- Merging the pull request promotes the exact tested image digest to the release tags `beta`, `0`, `0.66`, `0.66.0` and `latest`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
+- Merging the pull request promotes the exact tested image digest to the release tags `beta`, `0`, `0.67`, `0.67.0` and `latest`. Only the full `X.Y.Z` tag is immutable; the other tags are moving aliases.
 - Pin the full `X.Y.Z` tag in production — the example overlay in `docs/deployments/kubernetes/kubernetes-web-lightclient/kustomization.yaml` does. A pinned deployment never changes silently and reports an unambiguous version. Use `beta` or `latest` only for non-production or explicitly auto-updating environments.
-- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.66.0`.
+- A deployment tracking a moving alias moves to a new release only after the alias points at it and the pod is recreated (for example with `kubectl rollout restart`). Environments that track `beta` therefore need a restart, or a switch to the pinned tag, to pick up `0.67.0`.
 - Follow the [release checklist](docs/RELEASING.md) when cutting a release; the `manifest-verify` CI job fails if this section drifts from the package versions.
 
 ## Configuration
@@ -65,6 +65,8 @@ Configuration can be provided via a JSON configuration file (using the ConfigMap
 
 See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/base/configmap.yaml) for an example configuration.
 
+Any credential (`JWT_KEY`, `DATABASE_POSTGRES_PASSWORD`, `OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER`, `LLM_API_KEY`, `NOTIFICATIONS_TOKEN`) must be provided from a Kubernetes Secret, never stored in the ConfigMap. The example deployment loads the optional Secret `kubernetes-web-lightclient-secrets` through `envFrom.secretRef` with `optional: true`, so the default install starts without it; create that Secret with the credential as an environment-variable-named key (for example `OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER`) to inject it, since environment variables take precedence over `config.json`.
+
 | Parameter                                               | Description                                                                                                           | Default       | Availability                        |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------- | ----------------------------------- |
 | APPLICATION_TITLE                                       | Name of the application (for PWA and as suffix of the notification source)                                            | Kubernetes    | Environment variable                |
@@ -72,7 +74,7 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | API_PORT                                                | Port the HTTP API listens on                                                                                          | 8080          | Config file or environment variable |
 | DATA_DIR                                                | Directory of the persistent volume holding the database, caches and stats                                             | /data         | Config file or environment variable |
 | LOG_LEVEL                                               | Log level (`debug`, `info`, `warn`, `error`)                                                                          | info          | Config file or environment variable |
-| ALLOWED_DELETABLE_OBJECTS                               | Object types that can be deleted: `NONE`, `ALL`, or a comma-separated list of object types (e.g. `pod`, `deployment`) | pod           | Config file or environment variable |
+| ALLOWED_DELETABLE_OBJECTS                               | Object types that can be deleted: `NONE`, `ALL`, or a comma-separated list of object types (e.g. `pod`, `deployment`); the example ClusterRole grants `delete` on pods only, uncomment the opt-in RBAC rule for other types | pod           | Config file or environment variable |
 | DATABASE_TYPE                                           | Database backend: `sqlite` or `postgres`                                                                              | sqlite        | Config file or environment variable |
 | DATABASE_POSTGRES_HOST                                  | Postgres host (alias: `POSTGRES_HOST`)                                                                                | (empty)       | Config file or environment variable |
 | DATABASE_POSTGRES_PORT                                  | Postgres port (alias: `POSTGRES_PORT`)                                                                                | 5432          | Config file or environment variable |
@@ -98,7 +100,7 @@ See the [ConfigMap YAML](docs/deployments/kubernetes/kubernetes-web-lightclient/
 | OPENTELEMETRY_COLLECTOR_HTTP_LOGS                       | OTEL collector endpoint for logs                                                                                      | (empty)       | Config file or environment variable |
 | OPENTELEMETRY_COLLECTOR_EXPORT_LOGS_INTERVAL_SECONDS    | Interval (in seconds) to export logs                                                                                  | 60            | Config file or environment variable |
 | OPENTELEMETRY_COLLECTOR_EXPORT_METRICS_INTERVAL_SECONDS | Interval (in seconds) to export metrics                                                                               | 60            | Config file or environment variable |
-| OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER              | Authorization header for OTEL collection                                                                              | (empty)       | Config file or environment variable |
+| OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER              | Authorization header for OTEL collection; a real bearer token is a credential and must come from a Secret, not the ConfigMap | (empty)       | Config file or environment variable |
 | OPENTELEMETRY_COLLECTOR_AWS                             | Send telemetry to an AWS (X-Ray/CloudWatch) collector instead of an OTLP endpoint                                     | false         | Config file or environment variable |
 | LLM_RECOMMENDATIONS_ENABLED                             | Enable LLM recommendations on the Stats page                                                                          | false         | Config file or environment variable |
 | LLM_API_KEY                                             | API key of the OpenAI-compatible LLM provider                                                                         | (empty)       | Config file or environment variable |

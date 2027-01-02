@@ -46,6 +46,16 @@ spec:
       containers:
         - image: kubernetes-web-lightclient
           name: kubernetes-web-lightclient
+          # Optional Secret for credentials passed as environment variables
+          # (for example OPENTELEMETRY_COLLECT_AUTHORIZATION_HEADER, JWT_KEY,
+          # DATABASE_POSTGRES_PASSWORD, LLM_API_KEY, NOTIFICATIONS_TOKEN). It is
+          # optional: the default deployment starts without it. Create it only
+          # when you need to inject a credential; never store secrets in the
+          # ConfigMap.
+          envFrom:
+            - secretRef:
+                name: kubernetes-web-lightclient-secrets
+                optional: true
           env:
             - name: APPLICATION_TITLE
               value: Kubernetes
