@@ -9,11 +9,14 @@ rules:
   # the service account is not silently granted every resource (including
   # custom resources) in the cluster.
   #
+  # The app only runs `kubectl get` and `describe` (no watch), so the read
+  # rules grant `get` and `list` only.
+  #
   # To list a Custom Resource, add its API group and plural resource name in a
   # rule shaped like the ones below, for example:
   #   - apiGroups: ["example.com"]
   #     resources: ["widgets"]
-  #     verbs: ["get", "list", "watch"]
+  #     verbs: ["get", "list"]
   # `pods/log` powers the pod log view.
   - apiGroups: [""]
     resources:
@@ -27,44 +30,62 @@ rules:
       - namespaces
       - nodes
       - persistentvolumes
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["batch"]
     resources: ["jobs", "cronjobs"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses", "networkpolicies"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["autoscaling"]
     resources: ["horizontalpodautoscalers"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["policy"]
     resources: ["poddisruptionbudgets"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
   # Secrets: needed for the redacted Secret list
   # (GET /api/resources/data/secret) and the admin-gated, audited single-Secret
   # reveal (POST /api/kubectl/command/secret-reveal). Remove this rule to deny
   # all Secret access; the app then returns 403 for Secret lists and reveals.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list"]
+  # Deletion defaults to pods only, matching the shipped
+  # ALLOWED_DELETABLE_OBJECTS=pod configuration and the server default. The
+  # application layer's DeletePolicy still requires an `admin` caller and the
+  # object type to be listed in ALLOWED_DELETABLE_OBJECTS.
   - apiGroups: [""]
-    resources: ["pods", "persistentvolumeclaims", "persistentvolumes"]
+    resources: ["pods"]
     verbs: ["delete"]
+  # Opt-in delete rules for other object types. Uncomment a rule only together
+  # with the matching ALLOWED_DELETABLE_OBJECTS entry (the app object type ids
+  # are singular: `deployment`, `pvc`, `pv`, ...), for example:
+  #   ALLOWED_DELETABLE_OBJECTS: "pod,deployment,pvc,pv"
+  # - apiGroups: ["apps"]
+  #   resources: ["deployments"]
+  #   verbs: ["delete"]
+  # - apiGroups: [""]
+  #   resources: ["persistentvolumeclaims", "persistentvolumes"]
+  #   verbs: ["delete"]
+  # Workload mutations: rollout restart (deployments, daemonsets,
+  # statefulsets), scale (deployments/scale) and job creation from a CronJob.
+  # The app gates all of them behind the `k8s:write` scope; remove a rule to
+  # disable that operation at the cluster level.
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["delete", "patch", "update"]
+    verbs: ["patch", "update"]
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     verbs: ["patch", "update"]
