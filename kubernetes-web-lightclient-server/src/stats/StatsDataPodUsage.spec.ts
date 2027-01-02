@@ -557,9 +557,9 @@ describe("StatsDataPodUsage", () => {
     expect(resources["invalid-units"].memoryLimit).toBeNull();
     expect(resources["mem-big"].memoryRequest).toBe("1.00Gi");
     expect(resources["mem-big"].memoryLimit).toBe("1024.00Gi");
-    expect(resources["mem-meg"].memoryRequest).toBe("1000Ki");
-    expect(resources["mem-meg"].memoryLimit).toBe("1000Ki");
-    expect(resources["mem-gig"].memoryRequest).toBe("976.56Mi");
+    expect(resources["mem-meg"].memoryRequest).toBe("977Ki");
+    expect(resources["mem-meg"].memoryLimit).toBe("977Ki");
+    expect(resources["mem-gig"].memoryRequest).toBe("953.67Mi");
     expect(resources["mem-raw"].memoryRequest).toBe("2Ki");
     expect(resources["mem-ki"].memoryRequest).toBe("512Ki");
     expect(resources["mem-ki"].memoryLimit).toBe("1.00Mi");

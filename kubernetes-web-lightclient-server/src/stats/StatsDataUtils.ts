@@ -2,7 +2,6 @@ import type { Config } from "../Config";
 import { KubeCtlExecutorGetInstance } from "../kubectl/KubeCtlExecutor";
 import { StatsIntervalMs } from "./StatsInterval";
 
-const KUBECTL_TIMEOUT_MS = 20000;
 const PODS_LIST_ARGS = ["get", "pods", "-A", "-o", "json"];
 
 let podsSnapshotTtlMs = 60000;
@@ -30,7 +29,7 @@ export function StatsDataUtilsInit(config: Config): void {
 export async function kubernetesCommand(args: string[]): Promise<string> {
   const executor = KubeCtlExecutorGetInstance();
   if (!IsPodsListCommand(args)) {
-    return executor.executeRawCommand(args, KUBECTL_TIMEOUT_MS);
+    return executor.executeRawCommand(args);
   }
 
   const now = Date.now();
@@ -40,7 +39,7 @@ export async function kubernetesCommand(args: string[]): Promise<string> {
 
   // Start a single shared in-flight promise; concurrent callers arriving in
   // the same tick reuse it before the first await resolves.
-  const promise = executor.executeRawCommand(args, KUBECTL_TIMEOUT_MS);
+  const promise = executor.executeRawCommand(args);
   const entry = { promise, startedAt: now };
   podsSnapshot = entry;
   promise.catch(() => {

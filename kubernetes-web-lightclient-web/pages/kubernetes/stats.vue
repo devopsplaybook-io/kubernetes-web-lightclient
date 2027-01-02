@@ -193,6 +193,12 @@ import { RefreshIntervalService } from "~~/services/RefreshIntervalService";
 import { handleError } from "~~/services/EventBus";
 import AccessDeniedPanel from "~~/components/AccessDeniedPanel.vue";
 import { permissionDenialForError } from "~~/services/PermissionErrors";
+import {
+  FormatKiB,
+  FormatMillicores,
+  ParseCpuToMillicores,
+  ParseMemoryToKiB,
+} from "~~/services/KubernetesQuantity";
 import { CurrentUserStore } from "~~/stores/CurrentUserStore";
 import {
   BuildStatsFingerprint,
@@ -302,12 +308,12 @@ export default {
           cpuLimit: r.cpuLimit,
           memoryRequest: r.memoryRequest,
           memoryLimit: r.memoryLimit,
-          cpuMin: u ? this.formatCpuRaw(u.cpuMin) : "-",
-          cpuLatest: u ? this.formatCpuRaw(u.cpuLatest) : "-",
-          cpuMax: u ? this.formatCpuRaw(u.cpuMax) : "-",
-          memMin: u ? this.formatMemRaw(u.memoryMin) : "-",
-          memLatest: u ? this.formatMemRaw(u.memoryLatest) : "-",
-          memMax: u ? this.formatMemRaw(u.memoryMax) : "-",
+          cpuMin: u ? FormatMillicores(u.cpuMin) : "-",
+          cpuLatest: u ? FormatMillicores(u.cpuLatest) : "-",
+          cpuMax: u ? FormatMillicores(u.cpuMax) : "-",
+          memMin: u ? FormatKiB(u.memoryMin) : "-",
+          memLatest: u ? FormatKiB(u.memoryLatest) : "-",
+          memMax: u ? FormatKiB(u.memoryMax) : "-",
         });
       }
       // Add pods only in usageStats but not in podResources
@@ -322,12 +328,12 @@ export default {
             cpuLimit: null,
             memoryRequest: null,
             memoryLimit: null,
-            cpuMin: this.formatCpuRaw(u.cpuMin),
-            cpuLatest: this.formatCpuRaw(u.cpuLatest),
-            cpuMax: this.formatCpuRaw(u.cpuMax),
-            memMin: this.formatMemRaw(u.memoryMin),
-            memLatest: this.formatMemRaw(u.memoryLatest),
-            memMax: this.formatMemRaw(u.memoryMax),
+            cpuMin: FormatMillicores(u.cpuMin),
+            cpuLatest: FormatMillicores(u.cpuLatest),
+            cpuMax: FormatMillicores(u.cpuMax),
+            memMin: FormatKiB(u.memoryMin),
+            memLatest: FormatKiB(u.memoryLatest),
+            memMax: FormatKiB(u.memoryMax),
           });
         }
       }
@@ -533,19 +539,6 @@ export default {
     renderMarkdown(text) {
       return renderSafeMarkdown(text);
     },
-    // Format raw millicores number to human-readable CPU string
-    formatCpuRaw(millicores) {
-      if (millicores === null || millicores === undefined) return "-";
-      if (millicores >= 1000) return `${(millicores / 1000).toFixed(2)}`;
-      return `${Math.round(millicores)}m`;
-    },
-    // Format raw KiB number to human-readable memory string
-    formatMemRaw(kib) {
-      if (kib === null || kib === undefined) return "-";
-      if (kib >= 1024 * 1024) return `${(kib / (1024 * 1024)).toFixed(2)}Gi`;
-      if (kib >= 1024) return `${(kib / 1024).toFixed(2)}Mi`;
-      return `${Math.round(kib)}Ki`;
-    },
     updateCharts() {
       const statsByNode = {};
       for (const s of this.stats) {
@@ -590,36 +583,6 @@ export default {
       const date = new Date(timestamp);
       return date.toLocaleString();
     },
-    // Parse Kubernetes CPU string to millicores (number)
-    _parseCpuToMillicores(val) {
-      if (!val) return null;
-      if (val.endsWith("m")) return parseFloat(val);
-      const n = parseFloat(val);
-      return isNaN(n) ? null : n * 1000;
-    },
-    // Parse Kubernetes memory string to MiB (number)
-    _parseMemoryToMiB(val) {
-      if (!val) return null;
-      if (val.endsWith("Ki")) return parseFloat(val) / 1024;
-      if (val.endsWith("Mi")) return parseFloat(val);
-      if (val.endsWith("Gi")) return parseFloat(val) * 1024;
-      if (val.endsWith("Ti")) return parseFloat(val) * 1024 * 1024;
-      if (val.endsWith("k") || val.endsWith("K")) return parseFloat(val) / 1000;
-      if (val.endsWith("M")) return parseFloat(val);
-      if (val.endsWith("G")) return parseFloat(val) * 1000;
-      const n = parseFloat(val);
-      return isNaN(n) ? null : n / (1024 * 1024);
-    },
-    _formatCpu(millicores) {
-      if (millicores === null || isNaN(millicores)) return "-";
-      if (millicores >= 1000) return `${(millicores / 1000).toFixed(2)}`;
-      return `${Math.round(millicores)}m`;
-    },
-    _formatMemory(mib) {
-      if (mib === null || isNaN(mib)) return "-";
-      if (mib >= 1024) return `${(mib / 1024).toFixed(2)}Gi`;
-      return `${Math.round(mib)}Mi`;
-    },
     _buildAggregates(groupKey) {
       const groups = {};
       for (const pod of this.podResources) {
@@ -641,12 +604,12 @@ export default {
           };
         }
         const g = groups[key];
-        const cpuReq = this._parseCpuToMillicores(pod.cpuRequest);
-        const cpuLim = this._parseCpuToMillicores(pod.cpuLimit);
-        const cpuUse = this._parseCpuToMillicores(pod.cpuUsage);
-        const memReq = this._parseMemoryToMiB(pod.memoryRequest);
-        const memLim = this._parseMemoryToMiB(pod.memoryLimit);
-        const memUse = this._parseMemoryToMiB(pod.memoryUsage);
+        const cpuReq = ParseCpuToMillicores(pod.cpuRequest);
+        const cpuLim = ParseCpuToMillicores(pod.cpuLimit);
+        const cpuUse = ParseCpuToMillicores(pod.cpuUsage);
+        const memReq = ParseMemoryToKiB(pod.memoryRequest);
+        const memLim = ParseMemoryToKiB(pod.memoryLimit);
+        const memUse = ParseMemoryToKiB(pod.memoryUsage);
         if (cpuReq !== null && !isNaN(cpuReq)) {
           g.cpuReq += cpuReq;
           g.hasCpuReq = true;
@@ -676,12 +639,12 @@ export default {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, g]) => ({
           [groupKey]: key,
-          cpuRequest: g.hasCpuReq ? this._formatCpu(g.cpuReq) : "-",
-          cpuLimit: g.hasCpuLim ? this._formatCpu(g.cpuLim) : "-",
-          cpuUsage: g.hasCpuUse ? this._formatCpu(g.cpuUse) : "-",
-          memoryRequest: g.hasMemReq ? this._formatMemory(g.memReq) : "-",
-          memoryLimit: g.hasMemLim ? this._formatMemory(g.memLim) : "-",
-          memoryUsage: g.hasMemUse ? this._formatMemory(g.memUse) : "-",
+          cpuRequest: g.hasCpuReq ? FormatMillicores(g.cpuReq) : "-",
+          cpuLimit: g.hasCpuLim ? FormatMillicores(g.cpuLim) : "-",
+          cpuUsage: g.hasCpuUse ? FormatMillicores(g.cpuUse) : "-",
+          memoryRequest: g.hasMemReq ? FormatKiB(g.memReq) : "-",
+          memoryLimit: g.hasMemLim ? FormatKiB(g.memLim) : "-",
+          memoryUsage: g.hasMemUse ? FormatKiB(g.memUse) : "-",
         }));
     },
   },

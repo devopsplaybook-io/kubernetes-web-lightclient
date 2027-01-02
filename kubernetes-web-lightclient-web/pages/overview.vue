@@ -261,6 +261,8 @@ import { denialForScope, permissionDenialForError } from "~~/services/Permission
 import {
   FormatKiB,
   FormatMillicores,
+} from "~~/services/KubernetesQuantity";
+import {
   FormatRatio,
   GetCapacitySummary,
   GetNodeHealth,

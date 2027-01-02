@@ -275,7 +275,6 @@ async function scanCrds(): Promise<void> {
     // schemas carried by the CRD list are discarded, never stored.
     const commandOutput = await KubeCtlExecutorGetInstance().executeRawCommand(
       ["get", "customresourcedefinition", "-o", "json"],
-      30000,
     );
 
     const crdList = JSON.parse(commandOutput);

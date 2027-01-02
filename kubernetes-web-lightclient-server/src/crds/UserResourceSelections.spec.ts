@@ -262,6 +262,16 @@ describe("UserResourceSelections", () => {
     expect(a.selectedIds).toEqual(["secret"]);
   });
 
+  test("UserSelectionsDataInit creates a missing DATA_DIR before reading it", async () => {
+    const missingDir = path.join(baseDir, "missing", "data");
+    const missingConfig = { DATA_DIR: missingDir } as unknown as Config;
+
+    await expect(
+      UserSelectionsDataInit(missingConfig),
+    ).resolves.toBeUndefined();
+    expect(nodeFs.existsSync(missingDir)).toBe(true);
+  });
+
   test("IsValidUserId rejects non-UUID and non-string values", () => {
     expect(IsValidUserId(USER_A)).toBe(true);
     expect(IsValidUserId("not-an-id")).toBe(false);

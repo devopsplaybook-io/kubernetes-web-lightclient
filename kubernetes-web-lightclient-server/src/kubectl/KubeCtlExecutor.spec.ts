@@ -21,6 +21,7 @@ import {
   CompressOutput,
   DedupKeyFor,
   IsKubeObjectNotFoundError,
+  KUBECTL_KILL_GRACE_MS,
   KubeCtlExecutor,
   KubeCtlExecutorGetInstance,
   RedactSecretPayloads,
@@ -51,7 +52,7 @@ describe("KubeCtlExecutor", () => {
         callback: ExecFileCallback,
       ) => {
         callbacks.push(callback);
-        return { kill: jest.fn() };
+        return { kill: jest.fn(), once: jest.fn() };
       },
     );
     // Fresh queue so dedup state and timeouts never leak between tests
@@ -231,12 +232,77 @@ describe("KubeCtlExecutor", () => {
 
   test("aborts the child process when the request times out", async () => {
     const killMock = jest.fn();
-    execFileMock.mockImplementation(() => ({ kill: killMock }));
+    const exitListeners: Array<() => void> = [];
+    execFileMock.mockImplementation(() => ({
+      kill: killMock,
+      once: (event: string, listener: () => void) => {
+        if (event === "exit") exitListeners.push(listener);
+      },
+    }));
     RequestQueueInit(2, 20);
 
     const pending = executor.executeCommand(["get", "pods", "-A", "-o", "json"]);
     await expect(pending).rejects.toThrow("Request timed out after 20ms");
     expect(killMock).toHaveBeenCalledWith("SIGTERM");
+    expect(killMock).not.toHaveBeenCalledWith("SIGKILL");
+    // Simulate the child exiting so the escalation timer is cleared.
+    exitListeners.forEach((listener) => listener());
+  });
+
+  test("escalates to SIGKILL when a timed-out child ignores SIGTERM", async () => {
+    jest.useFakeTimers();
+    try {
+      const killMock = jest.fn();
+      execFileMock.mockImplementation(() => ({
+        kill: killMock,
+        once: jest.fn(),
+      }));
+      RequestQueueInit(2, 20);
+
+      const pending = executor.executeCommand(["get", "pods"]);
+      const rejection = expect(pending).rejects.toThrow(
+        "Request timed out after 20ms",
+      );
+      await jest.advanceTimersByTimeAsync(20);
+      await rejection;
+
+      expect(killMock).toHaveBeenCalledWith("SIGTERM");
+      expect(killMock).not.toHaveBeenCalledWith("SIGKILL");
+
+      await jest.advanceTimersByTimeAsync(KUBECTL_KILL_GRACE_MS);
+      expect(killMock).toHaveBeenCalledWith("SIGKILL");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("clears the SIGKILL escalation when the child exits during the grace period", async () => {
+    jest.useFakeTimers();
+    try {
+      const killMock = jest.fn();
+      const exitListeners: Array<() => void> = [];
+      execFileMock.mockImplementation(() => ({
+        kill: killMock,
+        once: (event: string, listener: () => void) => {
+          if (event === "exit") exitListeners.push(listener);
+        },
+      }));
+      RequestQueueInit(2, 20);
+
+      const pending = executor.executeCommand(["get", "pods"]);
+      const rejection = expect(pending).rejects.toThrow(
+        "Request timed out after 20ms",
+      );
+      await jest.advanceTimersByTimeAsync(20);
+      await rejection;
+      expect(killMock).toHaveBeenCalledWith("SIGTERM");
+
+      exitListeners.forEach((listener) => listener());
+      await jest.advanceTimersByTimeAsync(KUBECTL_KILL_GRACE_MS * 2);
+      expect(killMock).not.toHaveBeenCalledWith("SIGKILL");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("redacts Secret payloads from a cached list read", async () => {

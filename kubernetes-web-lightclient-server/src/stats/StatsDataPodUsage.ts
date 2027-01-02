@@ -8,6 +8,12 @@ import { OTelLogger, OTelMeter, OTelTracer } from "../OTelContext";
 import { BuildEtag } from "./StatsEtag";
 import { StatsIntervalMs } from "./StatsInterval";
 import { kubernetesCommand } from "./StatsDataUtils";
+import {
+  FormatKiB,
+  FormatMillicores,
+  ParseCpuToMillicores,
+  ParseMemoryToKiB,
+} from "../shared/KubernetesQuantity";
 
 let podResources: PodResourceMeasurement[] = [];
 let podUsageStats: Map<string, PodUsageStats> = new Map();
@@ -221,15 +227,15 @@ async function PodResourcesCapture(config: Config): Promise<void> {
         node: nodeName,
         cpuRequest:
           cpuRequestMillicores !== null
-            ? formatMillicores(cpuRequestMillicores)
+            ? FormatMillicores(cpuRequestMillicores)
             : null,
         cpuLimit:
           cpuLimitMillicores !== null
-            ? formatMillicores(cpuLimitMillicores)
+            ? FormatMillicores(cpuLimitMillicores)
             : null,
         memoryRequest:
-          memoryRequestKiB !== null ? formatKiB(memoryRequestKiB) : null,
-        memoryLimit: memoryLimitKiB !== null ? formatKiB(memoryLimitKiB) : null,
+          memoryRequestKiB !== null ? FormatKiB(memoryRequestKiB) : null,
+        memoryLimit: memoryLimitKiB !== null ? FormatKiB(memoryLimitKiB) : null,
         cpuUsage,
         memoryUsage,
         timestamp,
@@ -355,17 +361,17 @@ async function persistPodUsageStats(config: Config): Promise<void> {
         namespace: v.namespace,
         node: v.node,
         cpu: {
-          min: v.cpuMin !== null ? formatMillicores(v.cpuMin) : null,
-          max: v.cpuMax !== null ? formatMillicores(v.cpuMax) : null,
-          latest: v.cpuLatest !== null ? formatMillicores(v.cpuLatest) : null,
+          min: v.cpuMin !== null ? FormatMillicores(v.cpuMin) : null,
+          max: v.cpuMax !== null ? FormatMillicores(v.cpuMax) : null,
+          latest: v.cpuLatest !== null ? FormatMillicores(v.cpuLatest) : null,
           minRaw: v.cpuMin,
           maxRaw: v.cpuMax,
           latestRaw: v.cpuLatest,
         },
         memory: {
-          min: v.memoryMin !== null ? formatKiB(v.memoryMin) : null,
-          max: v.memoryMax !== null ? formatKiB(v.memoryMax) : null,
-          latest: v.memoryLatest !== null ? formatKiB(v.memoryLatest) : null,
+          min: v.memoryMin !== null ? FormatKiB(v.memoryMin) : null,
+          max: v.memoryMax !== null ? FormatKiB(v.memoryMax) : null,
+          latest: v.memoryLatest !== null ? FormatKiB(v.memoryLatest) : null,
           minRaw: v.memoryMin,
           maxRaw: v.memoryMax,
           latestRaw: v.memoryLatest,
@@ -401,35 +407,4 @@ function AggregateNamespaceUsage(): Map<string, NamespaceUsage> {
     usage.set(pod.namespace, entry);
   }
   return usage;
-}
-
-export function ParseCpuToMillicores(val: string): number | null {
-  if (!val) return null;
-  if (val.endsWith("m")) return parseFloat(val);
-  const n = parseFloat(val);
-  return isNaN(n) ? null : n * 1000;
-}
-
-export function ParseMemoryToKiB(val: string): number | null {
-  if (!val) return null;
-  if (val.endsWith("Ki")) return parseFloat(val);
-  if (val.endsWith("Mi")) return parseFloat(val) * 1024;
-  if (val.endsWith("Gi")) return parseFloat(val) * 1024 * 1024;
-  if (val.endsWith("Ti")) return parseFloat(val) * 1024 * 1024 * 1024;
-  if (val.endsWith("k") || val.endsWith("K")) return parseFloat(val);
-  if (val.endsWith("M")) return parseFloat(val) * 1000;
-  if (val.endsWith("G")) return parseFloat(val) * 1000 * 1000;
-  const n = parseFloat(val);
-  return isNaN(n) ? null : n / 1024;
-}
-
-function formatMillicores(m: number): string {
-  if (m >= 1000) return `${(m / 1000).toFixed(2)}`;
-  return `${Math.round(m)}m`;
-}
-
-function formatKiB(kib: number): string {
-  if (kib >= 1024 * 1024) return `${(kib / (1024 * 1024)).toFixed(2)}Gi`;
-  if (kib >= 1024) return `${(kib / 1024).toFixed(2)}Mi`;
-  return `${Math.round(kib)}Ki`;
 }

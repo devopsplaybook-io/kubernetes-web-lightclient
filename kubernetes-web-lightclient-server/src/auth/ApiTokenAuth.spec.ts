@@ -232,7 +232,6 @@ describe("API token authentication on lightclient routes", () => {
     expect(res.json()).toEqual({ result: "COMPRESSED_OUTPUT" });
     expect(mockExecuteCommand).toHaveBeenCalledWith(
       ["get", "pod", "my-pod", "-n", "default", "-o", "json"],
-      20000,
     );
   });
 

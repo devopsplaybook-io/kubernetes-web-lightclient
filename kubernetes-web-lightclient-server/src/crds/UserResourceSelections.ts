@@ -159,7 +159,7 @@ export async function UserSelectionLoad(
   if (rows.length > 0) {
     const selectedIds = ParseSelectedIds(rows[0].selectedIds);
     if (selectedIds) {
-      logger.info(`Loaded selections for user ${userId}`);
+      logger.debug(`Loaded selections for user ${userId}`);
       return {
         selectedIds,
         listPreferences: ParseListPreferences(rows[0].listPreferences),
@@ -230,7 +230,7 @@ export async function UserSelectionSave(
       listPreferencesParam,
     ],
   );
-  logger.info(
+  logger.debug(
     `Saved selections for user ${userId}: ${
       selectedIds ? selectedIds.length : "unchanged"
     } types`,
@@ -240,6 +240,7 @@ export async function UserSelectionSave(
 // One-time, idempotent import of the legacy per-user JSON files
 // (user-selections-<userId>.json in DATA_DIR). Files are left in place.
 export async function UserSelectionsDataInit(config: Config): Promise<void> {
+  await fse.ensureDir(config.DATA_DIR);
   const files = await fse.readdir(config.DATA_DIR);
   let imported = 0;
   for (const file of files) {
