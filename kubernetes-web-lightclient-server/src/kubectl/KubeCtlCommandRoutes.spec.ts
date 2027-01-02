@@ -236,7 +236,6 @@ describe("KubeCtlCommandRoutes", () => {
     expect(res.json()).toEqual({ result: "COMPRESSED_OUTPUT" });
     expect(mockExecuteCommand).toHaveBeenCalledWith(
       ["delete", "deployment", "my-deployment", "-n", "default"],
-      20000,
     );
     const lines = auditLines();
     expect(lines).toHaveLength(1);
@@ -266,7 +265,6 @@ describe("KubeCtlCommandRoutes", () => {
     expect(res.statusCode).toBe(201);
     expect(mockExecuteCommand).toHaveBeenCalledWith(
       ["scale", "deployment", "my-deployment", "--replicas=3", "-n", "default"],
-      20000,
     );
     const lines = auditLines();
     expect(lines).toHaveLength(1);
@@ -290,7 +288,6 @@ describe("KubeCtlCommandRoutes", () => {
     expect(res.statusCode).toBe(201);
     expect(mockExecuteCommand).toHaveBeenCalledWith(
       ["rollout", "restart", "deployment", "my-deployment", "-n", "default"],
-      20000,
     );
     const lines = auditLines();
     expect(lines).toHaveLength(1);
@@ -313,7 +310,6 @@ describe("KubeCtlCommandRoutes", () => {
     expect(res.statusCode).toBe(201);
     expect(mockExecuteCommand).toHaveBeenCalledWith(
       ["create", "job", "my-job", "--from=cronjob/my-cron", "-n", "default"],
-      20000,
     );
     const lines = auditLines();
     expect(lines).toHaveLength(1);
@@ -336,7 +332,6 @@ describe("KubeCtlCommandRoutes", () => {
     expect(res.statusCode).toBe(201);
     expect(mockExecuteCommand).toHaveBeenCalledWith(
       ["get", "pod", "my-pod", "-n", "default", "-o", "json"],
-      20000,
     );
     expect(auditLines()).toEqual([]);
   });
@@ -364,7 +359,6 @@ describe("KubeCtlCommandRoutes", () => {
         "-o",
         "json",
       ],
-      20000,
     );
   });
 
@@ -651,7 +645,6 @@ describe("KubeCtlCommandRoutes", () => {
       expect(mockExecuteSecretReveal).toHaveBeenCalledWith(
         "default",
         "my-secret",
-        20000,
       );
       const lines = auditLines();
       expect(lines).toHaveLength(1);

@@ -77,6 +77,13 @@ describe("StatsDataUtils", () => {
     expect(mockExecuteRawCommand).toHaveBeenCalledTimes(2);
   });
 
+  test("relies on the request queue's configured timeout", async () => {
+    await kubernetesCommand(PODS_ARGS);
+    await kubernetesCommand(NODES_ARGS);
+    expect(mockExecuteRawCommand).toHaveBeenNthCalledWith(1, PODS_ARGS);
+    expect(mockExecuteRawCommand).toHaveBeenNthCalledWith(2, NODES_ARGS);
+  });
+
   test("uses the configured fetch frequency for the TTL", async () => {
     StatsDataUtilsInit({
       STATS_FETCH_FREQUENCY: 10,

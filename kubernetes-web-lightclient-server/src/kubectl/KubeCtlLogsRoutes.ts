@@ -33,18 +33,11 @@ const CONTAINER_WAITING_REASONS = new Set([
   "CrashLoopBackOff",
 ]);
 
-/**
- * Recognize the allow-listed kubectl "container is waiting to start" failure
- * so the UI can explain it instead of showing a raw 502. The container name is
- * only echoed when it is a valid object name.
- */
-export function ExtractContainerWaitingReason(
-  error: unknown,
-): { reason: string; container?: string } | null {
-  if (!error) {
-    return null;
-  }
+function ErrorTextCandidates(error: unknown): string[] {
   const candidates: string[] = [];
+  if (!error) {
+    return candidates;
+  }
   const stderr = (error as { stderr?: unknown }).stderr;
   if (stderr) {
     candidates.push(
@@ -54,7 +47,18 @@ export function ExtractContainerWaitingReason(
   if (error instanceof Error && error.message) {
     candidates.push(error.message);
   }
-  for (const text of candidates) {
+  return candidates;
+}
+
+/**
+ * Recognize the allow-listed kubectl "container is waiting to start" failure
+ * so the UI can explain it instead of showing a raw 502. The container name is
+ * only echoed when it is a valid object name.
+ */
+export function ExtractContainerWaitingReason(
+  error: unknown,
+): { reason: string; container?: string } | null {
+  for (const text of ErrorTextCandidates(error)) {
     const match = CONTAINER_WAITING_PATTERN.exec(text);
     if (match && CONTAINER_WAITING_REASONS.has(match[2])) {
       return {
@@ -64,6 +68,20 @@ export function ExtractContainerWaitingReason(
     }
   }
   return null;
+}
+
+// Client-side kubectl validation failures (bad container name, --previous on
+// a non-terminated container) are expected user errors, not server faults.
+const EXPECTED_LOGS_USER_ERROR_PATTERNS = [
+  /invalid container/i,
+  /container\b[^\n]*\bnot (?:valid for|in) pod\b/i,
+  /previous terminated container\b[^\n]*\bnot found\b/i,
+];
+
+export function IsExpectedLogsUserError(error: unknown): boolean {
+  return ErrorTextCandidates(error).some((text) =>
+    EXPECTED_LOGS_USER_ERROR_PATTERNS.some((pattern) => pattern.test(text)),
+  );
 }
 
 export class KubeCtlLogsRoutes {
@@ -107,10 +125,7 @@ export class KubeCtlLogsRoutes {
 
       try {
         const executor = KubeCtlExecutorGetInstance();
-        const commandOutput = await executor.executeCommand(
-          buildResult.argv,
-          20000,
-        );
+        const commandOutput = await executor.executeCommand(buildResult.argv);
         return res.status(201).send({ result: commandOutput });
       } catch (error) {
         if (IsRequestQueueFullError(error)) {
@@ -138,11 +153,15 @@ export class KubeCtlLogsRoutes {
           });
         }
         const normalized = NormalizeError(error);
-        logger.error(
-          `[${req.id}] kubectl logs failed: ${
-            normalized.stack ?? normalized.message
-          }`,
-        );
+        if (IsExpectedLogsUserError(error)) {
+          logger.warn(`[${req.id}] kubectl logs failed: ${normalized.message}`);
+        } else {
+          logger.error(
+            `[${req.id}] kubectl logs failed: ${
+              normalized.stack ?? normalized.message
+            }`,
+          );
+        }
         return res.status(502).send({
           error: "kubectl logs failed",
           requestId: req.id,

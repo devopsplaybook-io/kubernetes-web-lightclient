@@ -14,9 +14,11 @@ import { OTelLogger, OTelTracer } from "../OTelContext";
 import { NormalizeError } from "../ErrorHandling";
 import { PodResourcesGet, StatsDataGet, kubernetesCommand } from "./StatsData";
 import {
+  FormatKiB,
+  FormatMillicores,
   ParseCpuToMillicores,
   ParseMemoryToKiB,
-} from "./StatsDataPodUsage";
+} from "../shared/KubernetesQuantity";
 
 const logger = OTelLogger().createModuleLogger("StatsDataRecommendation");
 const RECOMMENDATION_FILE = "llm-recommendation.json";
@@ -294,37 +296,6 @@ function NormalizeSummaryOptions(
   return { includePodNames: options?.includePodNames === true, topN, maxChars };
 }
 
-function FormatCpuMillicores(millicores: number | null): string | null {
-  if (millicores === null || !Number.isFinite(millicores)) {
-    return null;
-  }
-  if (millicores >= 1000) {
-    return `${(millicores / 1000).toFixed(2)}`;
-  }
-  return `${Math.round(millicores)}m`;
-}
-
-function FormatMemoryKiB(kib: number | null): string | null {
-  if (kib === null || !Number.isFinite(kib)) {
-    return null;
-  }
-  if (kib >= 1024 * 1024) {
-    return `${(kib / (1024 * 1024)).toFixed(2)}Gi`;
-  }
-  if (kib >= 1024) {
-    return `${(kib / 1024).toFixed(2)}Mi`;
-  }
-  return `${Math.round(kib)}Ki`;
-}
-
-function CpuMillicores(value: string | null): number | null {
-  return value ? ParseCpuToMillicores(value) : null;
-}
-
-function MemoryKiB(value: string | null): number | null {
-  return value ? ParseMemoryToKiB(value) : null;
-}
-
 /**
  * Build an aggregated, capped text summary of the cluster for the LLM prompt.
  *
@@ -395,12 +366,12 @@ export function BuildRecommendationSummary(
     if (status) {
       agg.restarts += status.restarts;
     }
-    const cpu = CpuMillicores(pod.cpuUsage);
+    const cpu = ParseCpuToMillicores(pod.cpuUsage);
     if (cpu !== null && Number.isFinite(cpu)) {
       agg.cpuMillicores += cpu;
       agg.hasCpu = true;
     }
-    const memory = MemoryKiB(pod.memoryUsage);
+    const memory = ParseMemoryToKiB(pod.memoryUsage);
     if (memory !== null && Number.isFinite(memory)) {
       agg.memoryKiB += memory;
       agg.hasMemory = true;
@@ -424,14 +395,12 @@ export function BuildRecommendationSummary(
       `pods=${agg.pods}`,
       `restarts=${agg.restarts}`,
     ];
-    const cpu = agg.hasCpu
-      ? FormatCpuMillicores(agg.cpuMillicores)
-      : null;
-    if (cpu !== null) parts.push(`cpuUse=${cpu}`);
-    const memory = agg.hasMemory
-      ? FormatMemoryKiB(agg.memoryKiB)
-      : null;
-    if (memory !== null) parts.push(`memUse=${memory}`);
+    if (agg.hasCpu) {
+      parts.push(`cpuUse=${FormatMillicores(agg.cpuMillicores)}`);
+    }
+    if (agg.hasMemory) {
+      parts.push(`memUse=${FormatKiB(agg.memoryKiB)}`);
+    }
     lines.push(parts.join(" "));
   }
 
@@ -450,8 +419,8 @@ export function BuildRecommendationSummary(
       pod,
       status: status?.status ?? null,
       restarts: status?.restarts ?? 0,
-      cpuMillicores: CpuMillicores(pod.cpuUsage),
-      memoryKiB: MemoryKiB(pod.memoryUsage),
+      cpuMillicores: ParseCpuToMillicores(pod.cpuUsage),
+      memoryKiB: ParseMemoryToKiB(pod.memoryUsage),
     };
   });
   offenders.sort(
@@ -472,10 +441,12 @@ export function BuildRecommendationSummary(
       parts.push(`status=${offender.status}`);
     }
     parts.push(`restarts=${offender.restarts}`);
-    const cpu = FormatCpuMillicores(offender.cpuMillicores);
-    if (cpu !== null) parts.push(`cpuUse=${cpu}`);
-    const memory = FormatMemoryKiB(offender.memoryKiB);
-    if (memory !== null) parts.push(`memUse=${memory}`);
+    if (offender.cpuMillicores !== null) {
+      parts.push(`cpuUse=${FormatMillicores(offender.cpuMillicores)}`);
+    }
+    if (offender.memoryKiB !== null) {
+      parts.push(`memUse=${FormatKiB(offender.memoryKiB)}`);
+    }
     lines.push(parts.join(" "));
   });
 

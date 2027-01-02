@@ -5,6 +5,7 @@ import * as zlib from "zlib";
 import { RequestQueueGetInstance } from "../queue/RequestQueue";
 
 const gzip = promisify(zlib.gzip);
+export const KUBECTL_KILL_GRACE_MS = 2000;
 
 /**
  * Compress kubectl stdout for transport. Asynchronous on purpose: synchronous
@@ -251,6 +252,13 @@ export class KubeCtlExecutor {
 
   private runCommand(args: string[], signal: AbortSignal): Promise<string> {
     return new Promise<string>((resolve, reject) => {
+      let killTimer: NodeJS.Timeout | null = null;
+      const clearKillTimer = (): void => {
+        if (killTimer) {
+          clearTimeout(killTimer);
+          killTimer = null;
+        }
+      };
       const child = childProcess.execFile(
         "kubectl",
         args,
@@ -261,6 +269,7 @@ export class KubeCtlExecutor {
           maxBuffer: 1024 * 1024 * 64,
         },
         (error, stdout) => {
+          clearKillTimer();
           if (error) {
             // If the error is due to abort, reject with a clear message
             if (signal.aborted) {
@@ -276,14 +285,25 @@ export class KubeCtlExecutor {
         },
       );
 
+      child.once("exit", clearKillTimer);
+
+      const killChild = (): void => {
+        child.kill("SIGTERM");
+        // A kubectl blocked on API I/O can ignore SIGTERM; escalate so the
+        // child cannot outlive its released queue slot indefinitely.
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          child.kill("SIGKILL");
+        }, KUBECTL_KILL_GRACE_MS);
+        killTimer.unref?.();
+      };
+
       // Listen for abort signal to kill the child process
-      signal.addEventListener(
-        "abort",
-        () => {
-          child.kill("SIGTERM");
-        },
-        { once: true },
-      );
+      if (signal.aborted) {
+        killChild();
+      } else {
+        signal.addEventListener("abort", killChild, { once: true });
+      }
     });
   }
 }

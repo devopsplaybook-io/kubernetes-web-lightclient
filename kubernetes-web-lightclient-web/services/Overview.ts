@@ -14,6 +14,10 @@ import {
   WorkloadDrilldownQuery,
   type WorkloadKind,
 } from "~~/services/WorkloadPods";
+import {
+  ParseCpuToMillicores,
+  ParseMemoryToKiB,
+} from "~~/services/KubernetesQuantity";
 
 export type PodProblemState =
   | ""
@@ -362,81 +366,6 @@ export function GetCapacitySummary(
       memoryUsage === null ? null : Ratio(memoryUsage, memoryAllocatable),
     usageAvailable: cpuUsage !== null || memoryUsage !== null,
   };
-}
-
-const CPU_QUANTITY_REGEX = /^([0-9]+(?:\.[0-9]+)?)(m?)$/;
-
-/** Parses a Kubernetes CPU quantity (`250m`, `1.5`, `2`) to millicores. */
-export function ParseCpuToMillicores(value: unknown): number | null {
-  if (typeof value === "number") {
-    return Number.isNaN(value) ? null : value * 1000;
-  }
-  if (typeof value !== "string" || !value) {
-    return null;
-  }
-  const match = CPU_QUANTITY_REGEX.exec(value.trim());
-  if (!match) {
-    return null;
-  }
-  const amount = parseFloat(match[1]);
-  return match[2] === "m" ? amount : amount * 1000;
-}
-
-const MEMORY_QUANTITY_REGEX = /^([0-9]+(?:\.[0-9]+)?)([a-zA-Z]*)$/;
-const MEMORY_FACTORS_KIB: Record<string, number> = {
-  "": 1 / 1024,
-  Ki: 1,
-  Mi: 1024,
-  Gi: 1024 * 1024,
-  Ti: 1024 * 1024 * 1024,
-  k: 1000 / 1024,
-  K: 1000 / 1024,
-  M: (1000 * 1000) / 1024,
-  G: (1000 * 1000 * 1000) / 1024,
-};
-
-/** Parses a Kubernetes memory quantity to KiB; a plain number is bytes. */
-export function ParseMemoryToKiB(value: unknown): number | null {
-  if (typeof value === "number") {
-    return Number.isNaN(value) ? null : value / 1024;
-  }
-  if (typeof value !== "string" || !value) {
-    return null;
-  }
-  const match = MEMORY_QUANTITY_REGEX.exec(value.trim());
-  if (!match) {
-    return null;
-  }
-  const factor = MEMORY_FACTORS_KIB[match[2]];
-  if (factor === undefined) {
-    return null;
-  }
-  return parseFloat(match[1]) * factor;
-}
-
-export function FormatMillicores(
-  millicores: number | null | undefined,
-): string {
-  if (millicores === null || millicores === undefined || Number.isNaN(millicores)) {
-    return "-";
-  }
-  if (millicores >= 1000) {
-    return `${(millicores / 1000).toFixed(2)}`;
-  }
-  return `${Math.round(millicores)}m`;
-}
-
-export function FormatKiB(kib: number | null | undefined): string {
-  if (kib === null || kib === undefined || Number.isNaN(kib)) {
-    return "-";
-  }
-  if (kib >= 1024 * 1024) {
-    return `${(kib / (1024 * 1024)).toFixed(2)}Gi`;
-  }
-  if (kib >= 1024) {
-    return `${(kib / 1024).toFixed(2)}Mi`;
-  }
-  return `${Math.round(kib)}Ki`;
 }
 
 export function FormatRatio(ratio: number | null | undefined): string {

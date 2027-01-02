@@ -204,10 +204,7 @@ export class KubeCtlCommandRoutes {
 
       try {
         const executor = KubeCtlExecutorGetInstance();
-        const commandOutput = await executor.executeCommand(
-          buildResult.argv,
-          20000,
-        );
+        const commandOutput = await executor.executeCommand(buildResult.argv);
         if (auditEvent) {
           resourceAudit(auditEvent);
         }
@@ -272,7 +269,6 @@ export class KubeCtlCommandRoutes {
         const commandOutput = await executor.executeSecretReveal(
           validation.namespace,
           validation.name,
-          20000,
         );
         resourceAudit(auditEvent);
         return res.status(200).send({ result: commandOutput });

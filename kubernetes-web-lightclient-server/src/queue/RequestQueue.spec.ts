@@ -131,6 +131,54 @@ describe("RequestQueue", () => {
     expect(aborted).toBe(true);
   });
 
+  test("releases the slot and dedupe key when a running request times out even if it never settles", async () => {
+    const fastQueue = new RequestQueue(1, 20);
+    let generatorCalls = 0;
+    let resolveFirst!: (value: string) => void;
+
+    const first = fastQueue.execute("stuck-key", () => {
+      generatorCalls++;
+      return new Promise<string>((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+
+    await expect(first).rejects.toThrow("Request timed out after 20ms");
+    expect(fastQueue.getActiveCount()).toBe(0);
+
+    let releaseSecond!: (value: string) => void;
+    const second = fastQueue.execute("stuck-key", () => {
+      generatorCalls++;
+      return new Promise<string>((resolve) => {
+        releaseSecond = resolve;
+      });
+    });
+
+    expect(generatorCalls).toBe(2);
+    expect(fastQueue.getActiveCount()).toBe(1);
+    releaseSecond("fresh");
+    await expect(second).resolves.toBe("fresh");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(fastQueue.getActiveCount()).toBe(0);
+
+    // A late settlement of the timed-out command must not double-release.
+    resolveFirst("late");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(fastQueue.getActiveCount()).toBe(0);
+  });
+
+  test("starts the next queued request when a running request times out", async () => {
+    const fastQueue = new RequestQueue(1, 20);
+    const first = fastQueue.execute(
+      null,
+      () => new Promise<string>(() => {}),
+    );
+    const second = fastQueue.execute(null, async () => "next", 5000);
+
+    await expect(first).rejects.toThrow("Request timed out after 20ms");
+    await expect(second).resolves.toBe("next");
+  });
+
   test("should process queued items after active ones complete", async () => {
     queue.setMaxConcurrency(1); // Process one at a time
     const executionOrder: number[] = [];

@@ -67,6 +67,38 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("stats page quantity parsing", () => {
+  it("aggregates pod resources with the shared SI/binary parser and formatter", () => {
+    const ctx = {
+      podResources: [
+        {
+          namespace: "default",
+          cpuRequest: "1000u",
+          cpuLimit: "1",
+          cpuUsage: "250m",
+          memoryRequest: "100M",
+          memoryLimit: "1G",
+          memoryUsage: "128Mi",
+        },
+      ],
+    };
+
+    const rows = methods._buildAggregates.call(ctx, "namespace");
+
+    expect(rows).toEqual([
+      {
+        namespace: "default",
+        cpuRequest: "1m",
+        cpuLimit: "1.00",
+        cpuUsage: "250m",
+        memoryRequest: "95.37Mi",
+        memoryLimit: "953.67Mi",
+        memoryUsage: "128.00Mi",
+      },
+    ]);
+  });
+});
+
 describe("stats page refreshStats", () => {
   it("does not touch state or rebuild charts on a 304", async () => {
     statsApiMocks.getNodes.mockResolvedValue({

@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import {
   ExtractContainerWaitingReason,
+  IsExpectedLogsUserError,
   KubeCtlLogsRoutes,
 } from "./KubeCtlLogsRoutes";
 
@@ -30,6 +31,7 @@ import { OTelLogger } from "../OTelContext";
 
 const mockLogger = OTelLogger().createModuleLogger("test") as unknown as {
   error: jest.Mock;
+  warn: jest.Mock;
 };
 
 const mockExecuteCommand = jest.fn();
@@ -192,7 +194,6 @@ describe("KubeCtlLogsRoutes", () => {
         "--tail=5000",
         "--timestamps",
       ],
-      20000,
     );
   });
 
@@ -221,7 +222,6 @@ describe("KubeCtlLogsRoutes", () => {
         "--tail=1000",
         "--timestamps",
       ],
-      20000,
     );
   });
 
@@ -253,6 +253,51 @@ describe("KubeCtlLogsRoutes", () => {
       requestId: expect.any(String),
     });
     expect(mockSpan.end).toHaveBeenCalledTimes(1);
+  });
+
+  test("recognizes expected user-side kubectl validation failures", () => {
+    expect(
+      IsExpectedLogsUserError(
+        Object.assign(new Error("Command failed"), {
+          stderr:
+            "error: invalid container 'aws-ebs-csi-driver' not in pod 'ebs-csi'",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      IsExpectedLogsUserError(
+        new Error(
+          'error: previous terminated container "app" in pod "my-pod" not found',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      IsExpectedLogsUserError(new Error("kubectl failed with token=super-secret")),
+    ).toBe(false);
+    expect(IsExpectedLogsUserError(null)).toBe(false);
+  });
+
+  test("logs expected user-side validation failures at WARN with the same 502", async () => {
+    mockExecuteCommand.mockRejectedValue(
+      Object.assign(new Error("Command failed"), {
+        stderr:
+          "error: invalid container 'aws-ebs-csi-driver' not in pod 'ebs-csi'",
+      }),
+    );
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/kubectl/logs/",
+      payload: { namespace: "default", pod: "my-pod" },
+    });
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toEqual({
+      error: "kubectl logs failed",
+      requestId: expect.any(String),
+    });
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("kubectl logs failed"),
+    );
+    expect(mockLogger.error).not.toHaveBeenCalled();
   });
 
   test("returns a sanitized 502 and ends the span when the executor fails", async () => {

@@ -122,6 +122,17 @@ describe("CrdScanner", () => {
       );
     });
 
+    it("should let the request queue apply the configured timeout", async () => {
+      await initDataDir(LEGACY_DISK_RESOURCES);
+
+      expect(mockExecuteRawCommand).toHaveBeenCalledWith([
+        "get",
+        "customresourcedefinition",
+        "-o",
+        "json",
+      ]);
+    });
+
     it("should keep live CRDs persisted on disk and drop stale built-ins", async () => {
       mockExecuteRawCommand.mockResolvedValue(
         JSON.stringify({

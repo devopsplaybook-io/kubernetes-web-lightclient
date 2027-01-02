@@ -13,6 +13,7 @@ interface QueueItem {
   deadlineAt: number;
   timer: NodeJS.Timeout | null;
   settled: boolean;
+  slotReleased: boolean;
   controller: AbortController | null;
 }
 
@@ -120,6 +121,7 @@ export class RequestQueue {
       deadlineAt: now + effectiveTimeout,
       timer: null,
       settled: false,
+      slotReleased: false,
       controller: null,
     };
 
@@ -190,13 +192,26 @@ export class RequestQueue {
         item.reject(error);
       })
       .finally(() => {
-        item.controller = null;
-        this.activeCount--;
-        if (item.key !== null && item.key !== undefined) {
-          this.active.delete(item.key);
-        }
-        this.processQueue();
+        this.releaseSlot(item);
       });
+  }
+
+  private releaseSlot(item: QueueItem): void {
+    if (item.slotReleased) {
+      return;
+    }
+    item.slotReleased = true;
+    const controller = item.controller;
+    item.controller = null;
+    this.activeCount--;
+    if (
+      item.key !== null &&
+      item.key !== undefined &&
+      this.active.get(item.key)?.controller === controller
+    ) {
+      this.active.delete(item.key);
+    }
+    this.processQueue();
   }
 
   private handleItemTimeout(item: QueueItem): void {
@@ -222,6 +237,7 @@ export class RequestQueue {
     if (item.controller) {
       item.controller.abort(error);
     }
+    this.releaseSlot(item);
     item.reject(error);
   }
 

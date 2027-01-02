@@ -5,8 +5,6 @@ vi.mock("~~/stores/KubernetesObjectStore", () => ({
 }));
 
 import {
-  FormatKiB,
-  FormatMillicores,
   FormatRatio,
   GetCapacitySummary,
   GetNodeHealth,
@@ -15,13 +13,17 @@ import {
   GetRecentWarnings,
   GetTopRestartingWorkloads,
   NODE_PROBLEMS_QUERY,
-  ParseCpuToMillicores,
-  ParseMemoryToKiB,
   PODS_NOT_RUNNING_QUERY,
   PodStateListPath,
   WARNINGS_QUERY,
   WorkloadDrilldownPath,
 } from "~~/services/Overview";
+import {
+  FormatKiB,
+  FormatMillicores,
+  ParseCpuToMillicores,
+  ParseMemoryToKiB,
+} from "~~/services/KubernetesQuantity";
 
 function makePod(name: string, overrides: Record<string, any> = {}): any {
   return {
@@ -445,6 +447,8 @@ describe("quantity parsers and formatters", () => {
     expect(ParseCpuToMillicores("1.5")).toBe(1500);
     expect(ParseCpuToMillicores("2")).toBe(2000);
     expect(ParseCpuToMillicores(0.5)).toBe(500);
+    expect(ParseCpuToMillicores("100u")).toBeCloseTo(0.1, 10);
+    expect(ParseCpuToMillicores("250n")).toBeCloseTo(0.00025, 10);
     expect(ParseCpuToMillicores("junk")).toBeNull();
     expect(ParseCpuToMillicores(undefined)).toBeNull();
   });
@@ -455,6 +459,8 @@ describe("quantity parsers and formatters", () => {
     expect(ParseMemoryToKiB("1Gi")).toBe(1024 * 1024);
     expect(ParseMemoryToKiB("1Ti")).toBe(1024 * 1024 * 1024);
     expect(ParseMemoryToKiB("512k")).toBeCloseTo((512 * 1000) / 1024);
+    expect(ParseMemoryToKiB("100M")).toBeCloseTo((100 * 1000 * 1000) / 1024, 6);
+    expect(ParseMemoryToKiB("1Gi")).toBe(1024 * 1024);
     expect(ParseMemoryToKiB("1024")).toBe(1);
     expect(ParseMemoryToKiB("junk")).toBeNull();
   });
